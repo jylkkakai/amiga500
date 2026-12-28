@@ -50,12 +50,13 @@ Early milestones may simplify who gets which slot, but not this structure.
 
 ## Milestones
 
-A milestone is finished when its "Done when" check passes.
+A milestone is finished when its "Done when" check passes and its row under
+[Verification per milestone](#verification-per-milestone) is complete.
 
 ### M0: Project skeleton
 
 - [ ] Cargo workspace with both crates
-- [ ] GitHub Actions: build, tests, `clippy`, `rustfmt`
+- [ ] GitHub Actions on Windows and Linux: build, tests, `clippy`, `rustfmt`
 - [ ] Script that downloads the CPU tests into an ignored folder
 
 **Done when:** CI is green on `main`.
@@ -125,21 +126,61 @@ that match their reference images.
 Browser version through WebAssembly, save states, a visual debugger, IPF disks,
 ECS.
 
-## Testing
+## Testing and verification
 
-| Level | Method |
-|---|---|
-| CPU | [SingleStepTests/m68000](https://github.com/SingleStepTests/m68000) (MIT) |
-| Chips | Unit tests written from the hardware documentation |
-| Whole machine | Run a fixed number of frames without a window and compare a hash of the picture |
-| Accuracy | [vAmigaTS](https://github.com/dirkwhoffmann/vAmigaTS) (GPL-3.0) |
+### Principles
 
-- The CPU tests were generated with MAME, not a real chip. Their README says the
-  `TAS` and `TRAPV` tests are not verified, so those two need checking against
-  the documentation.
-- vAmigaTS is GPL-3.0. It is run from a separate download and never copied into
-  this repository.
-- Tests that need Kickstart run only on a developer's machine. CI skips them.
+- Every feature comes with its tests in the same commit.
+- Every fixed bug gets a test that fails without the fix.
+- Expected values come from the hardware documentation or an independent
+  reference, never from our own emulator's output alone.
+- A milestone is not finished while a known failure is unexplained. Accepted
+  failures go in `docs/KNOWN_ISSUES.md` with the reason.
+
+### Test levels
+
+| Level | Method | Runs |
+|---|---|---|
+| Unit | Each chip tested alone through its registers | Every push |
+| CPU | [SingleStepTests/m68000](https://github.com/SingleStepTests/m68000) (MIT) | Sample on every push, full set nightly |
+| Integration | Small 68000 programs of our own that use several chips together, no ROM needed | Every push |
+| Determinism | Same input run twice must give identical state and picture | Every push |
+| Whole machine | Boot without a window for a fixed number of frames, compare picture and audio hashes | Developer's machine, needs Kickstart |
+| Accuracy | [vAmigaTS](https://github.com/dirkwhoffmann/vAmigaTS) (GPL-3.0) compared with its reference images | Developer's machine, from M5 |
+| Manual | Checklist of programs and games to try | End of each milestone from M2 |
+
+A picture hash only detects change. Before a hash is accepted as correct, the
+picture is compared by eye with a real Amiga, or with an established emulator
+set to the same configuration.
+
+### Verification per milestone
+
+| Milestone | Automated checks | Manual checks |
+|---|---|---|
+| M0 | CI builds and tests on Windows and Linux | None |
+| M1 | All CPU tests: registers, memory, cycle counts, bus order. Own tests for interrupts, `TAS` and `TRAPV` | Review the list of exceptions |
+| M2 | CIA timers, Copper lists, Blitter modes and logic functions, interrupt levels. Boot screen hash | Compare boot screen with reference |
+| M3 | MFM encode and decode round trip, disk DMA, sprite positions, keyboard handshake. Workbench boot hash. Original ADF unchanged after writes | Open windows, run programs, save a file and read it back after a restart |
+| M4 | Audio period, volume and modulation; every display mode; collisions. Audio buffer never runs empty in a 10-minute run | Play the chosen games, listen for wrong pitch or crackling |
+| M5 | vAmigaTS pass count, which must not go down | Demos known to need exact timing |
+
+### Continuous integration
+
+GitHub Actions must be green before work is merged to `main`: build, `rustfmt`,
+`clippy` with warnings as errors, and all tests marked "every push" above.
+A benchmark of emulated frames per second is run by hand at the end of each
+milestone from M2 and recorded, to catch slowdowns.
+
+### Limits of the test material
+
+- The CPU tests were generated with MAME, not a real chip, so they share any
+  bugs MAME has. Their README says the `TAS` and `TRAPV` tests are not verified,
+  so those two are checked against the documentation.
+- vAmigaTS is run from a separate download and never copied into this
+  repository, because of its license.
+- ROMs, disk images and screenshots of commercial games are never committed.
+  Tests store hashes only, and are skipped with a clear message, not passed,
+  when the ROM is missing.
 
 ## Sources
 
