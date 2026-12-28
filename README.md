@@ -23,3 +23,9 @@ No Kickstart ROM, Workbench disk or game is included. They are copyrighted, so
 you must supply your own. Please do not attach them to issues or pull requests.
 
 This project is not affiliated with the owners of the Amiga trademarks.
+
+See [docs/PLAN.md](docs/PLAN.md) for the detailed work plan.
+
+## License
+
+[MIT](LICENSE)
