@@ -27,7 +27,7 @@ enum State {
     Lower,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Channel {
     /// Registers.
     location: u32,
@@ -96,7 +96,7 @@ impl Channel {
 }
 
 /// The analogue part, from the values of the resistors and capacitors.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Filter {
     fixed: f64,
     /// The last two inputs and outputs of the switchable filter.
@@ -127,7 +127,7 @@ const B0: f64 = 0.001_797_925_6;
 const A1: f64 = -1.868_535_285_2;
 const A2: f64 = 0.875_726_987_4;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Audio {
     channels: [Channel; 4],
     /// Sum of the levels of each side over the current sample.

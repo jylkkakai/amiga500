@@ -15,6 +15,8 @@ pub(crate) mod dma {
 /// Colour clocks per line and lines per frame, PAL.
 pub(crate) const LINE_CLOCKS: u16 = 227;
 const LONG_FRAME: u16 = 313;
+/// What VHPOSR says, compared with the DMA slot.
+const BEAM_AHEAD: u16 = 4;
 
 pub(crate) const HIRES: u16 = 0x8000;
 const INTERLACE: u16 = 0x0004;
@@ -46,6 +48,7 @@ enum Fetch {
     Done,
 }
 
+#[derive(Clone)]
 pub(crate) struct Agnus {
     pub v: u16,
     pub h: u16,
@@ -100,8 +103,27 @@ impl Agnus {
         (self.long_frame as u16) << 15 | self.v >> 8
     }
 
+    /// The horizontal position is ahead of the DMA slots, and the vertical one
+    /// is late by two clocks.
     pub fn vhposr(&self) -> u16 {
-        self.v << 8 | self.h
+        let (v, h) = self.beam(BEAM_AHEAD);
+        let lines = self.lines();
+        let v = if h < 2 { (v + lines - 1) % lines } else { v };
+        v << 8 | h
+    }
+
+    /// The position a few clocks from now.
+    pub fn beam(&self, ahead: u16) -> (u16, u16) {
+        let h = self.h + ahead;
+        if h < LINE_CLOCKS {
+            (self.v, h)
+        } else {
+            ((self.v + 1) % self.lines(), h - LINE_CLOCKS)
+        }
+    }
+
+    fn lines(&self) -> u16 {
+        LONG_FRAME - !self.long_frame as u16
     }
 
     /// Changes the position of the beam, as VPOSW and VHPOSW do.
@@ -133,8 +155,7 @@ impl Agnus {
         self.h = 0;
         self.v += 1;
         self.fetch = Fetch::Before;
-        let lines = if self.long_frame { LONG_FRAME } else { LONG_FRAME - 1 };
-        if self.v < lines {
+        if self.v < self.lines() {
             self.update_window();
             return BeamEvent::Line;
         }

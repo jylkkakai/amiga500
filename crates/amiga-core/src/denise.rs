@@ -43,6 +43,7 @@ struct Sprite {
     shifters: [u16; 2],
 }
 
+#[derive(Clone)]
 pub(crate) struct Denise {
     pub palette: [u16; 32],
     pub bplcon0: u16,

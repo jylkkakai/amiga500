@@ -5,6 +5,7 @@ use crate::cpu::Cpu;
 use crate::hardware::Hardware;
 use crate::memory::RomError;
 
+#[derive(Clone)]
 pub struct Machine {
     pub cpu: Cpu,
     pub hardware: Hardware,

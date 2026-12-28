@@ -16,6 +16,7 @@ const NOT_PROTECTED: u8 = 0x08;
 const NOT_TRACK_0: u8 = 0x10;
 const NOT_READY: u8 = 0x20;
 
+#[derive(Clone)]
 pub(crate) struct Drive {
     disk: Option<Disk>,
     control: u8,

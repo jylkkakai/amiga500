@@ -1056,23 +1056,83 @@ fn picture_continues_at_the_end_of_the_line() {
     }
 }
 
-/// The Copper reads two words for nothing after a jump, so the new
-/// list starts later.
-#[test]
-fn copper_jump_takes_two_extra_cycles() {
+/// Runs a Copper list and returns where the background colour changes on line
+/// $64 and the one after, in low resolution pixels of the beam counter.
+fn color_changes(registers: &[(u32, u16)], list: &[u16]) -> [Vec<(usize, u16)>; 2] {
     let mut machine = machine(&[FOREVER]);
-    write_words(&mut machine, 0x2000, &[0x0084, 0, 0x0086, 0x2100]);
-    write_words(&mut machine, 0x2008, &[0x6441, 0xfffe, 0x0180, 0x0f00]);
-    write_words(&mut machine, 0x2010, &[0x008a, 0]);
+    set(&mut machine, registers);
+    write_words(&mut machine, 0x2000, list);
     write_words(&mut machine, 0x2100, &[0x0180, 0x00f0, 0xffff, 0xfffe]);
     write_long(&mut machine, CUSTOM + COP1LC, 0x2000);
-    set(&mut machine, &[(COPJMP1, 0), (DMACON, 0x8280)]);
+    write_long(&mut machine, CUSTOM + 0x084, 0x2100);
+    // Copper and Blitter, which has priority.
+    set(&mut machine, &[(COPJMP1, 0), (0x02e, 2), (DMACON, 0x86c0)]);
     machine.run_frame();
     machine.run_frame();
-    let line = &machine.hardware.frame()[100 * FRAME_WIDTH..][..FRAME_WIDTH];
-    let red = line.iter().filter(|&&color| color == 0xf00).count();
-    // Jump (2 cycles), dummy reads (2) and move (2), of two slots each.
-    assert_eq!(red, 6 * 2 * 4);
+    [0x64, 0x65].map(|y| {
+        let line = &machine.hardware.frame()[y * FRAME_WIDTH..][..FRAME_WIDTH];
+        (1..FRAME_WIDTH)
+            .filter(|&x| line[x] != line[x - 1])
+            .map(|x| ((x + FRAME_START) / 2, line[x]))
+            .collect()
+    })
+}
+
+// The positions in these tests come from the reference pictures of vAmigaTS.
+
+#[test]
+fn copper_wait_skip_and_jump_take_their_time() {
+    // The read of the second word is at slot $42.
+    let list = [0x6441, 0xfffe, 0x0180, 0x0f00];
+    let run = |rest: &[u16]| color_changes(&[], &[&list, rest, &[0xffff, 0xfffe]].concat())[0].clone();
+    assert_eq!(run(&[0x0180, 0x0ff0]), [(132, 0xf00), (140, 0xff0)]);
+    let skip_later_line = [0x7001, 0xffff, 0x0180, 0x0ff0];
+    assert_eq!(run(&skip_later_line), [(132, 0xf00), (156, 0xff0)]);
+    // A jump: the write itself, four lost slots, and the first instruction.
+    assert_eq!(run(&[0x008a, 0]), [(132, 0xf00), (164, 0x0f0)]);
+}
+
+/// A read that would use slot $e0 uses the one after it.
+#[test]
+fn copper_never_gets_slot_e0() {
+    let list = [
+        0x64db, 0xfffe, 0x0180, 0x0f00, 0x0180, 0x00f0, 0x0180, 0, 0xffff, 0xfffe,
+    ];
+    let [line, _] = color_changes(&[], &list);
+    assert_eq!(line[..2], [(440, 0xf00), (450, 0x0f0)]);
+}
+
+/// Low resolution pixels from the start of a blit until the Copper sees its end.
+fn blit_pixels(con0: u16, con1: u16, size: u16) -> usize {
+    let registers = [(0x040, con0), (0x042, con1), (0x044, 0xffff), (0x046, 0xffff)];
+    let pointers = [0x048, 0x04c, 0x050, 0x054].map(|register| (register, 1));
+    let list = [
+        0x6441, 0xfffe, 0x0180, 0x0f00, 0x0058, size, 0x0001, 0x7ffe, 0x0180, 0, 0xffff, 0xfffe,
+    ];
+    let [line, _] = color_changes(&[&registers[..], &pointers[..]].concat(), &list);
+    assert_eq!((line.len(), line[0].0), (2, 132));
+    line[1].0 - line[0].0
+}
+
+#[test]
+fn blits_take_as_long_as_on_the_real_chip() {
+    let copy_sizes = [2 << 6 | 2, 3 << 6 | 3, 5 << 6 | 2, 11 << 6 | 1, 6 << 6 | 2, 13 << 6 | 1];
+    let line_sizes = [1, 2, 3, 4, 5, 6].map(|height| height << 6 | 2);
+    let check = |con0, con1, sizes: [u16; 6], expected: [usize; 6]| {
+        assert_eq!(
+            sizes.map(|size| blit_pixels(con0, con1, size)),
+            expected,
+            "{con0:x} {con1:x}"
+        );
+    };
+    check(0x00ca, 0, copy_sizes, [48, 68, 72, 76, 80, 84]);
+    check(0x03ca, 0, copy_sizes, [56, 84, 92, 96, 104, 108]);
+    check(0x0fca, 0, copy_sizes, [64, 104, 112, 120, 128, 136]);
+    // Fill mode.
+    check(0x09ca, 0x10, copy_sizes, [56, 84, 92, 96, 104, 108]);
+    // Lines, without and with channel B.
+    check(0x0bca, 1, line_sizes, [40, 48, 56, 64, 72, 80]);
+    check(0x07ca, 1, line_sizes, [44, 56, 68, 80, 92, 104]);
 }
 
 #[test]

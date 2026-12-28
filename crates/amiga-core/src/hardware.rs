@@ -18,6 +18,9 @@ use crate::sprites::SpriteDma;
 /// Colour clocks per cycle of the E clock, which drives the CIAs.
 const E_CLOCK: u64 = 5;
 
+/// Colour clocks from an interrupt request until the CPU can see it.
+const INTERRUPT_DELAY: u32 = 2;
+
 /// Frames for which the drive stays empty when disks are changed. AmigaDOS looks
 /// every 2.5 seconds, and keeps using what it remembers of the old disk if it
 /// has not seen an empty drive.
@@ -34,6 +37,7 @@ enum Region {
     Nothing,
 }
 
+#[derive(Clone)]
 pub struct Hardware {
     pub(crate) memory: Memory,
     pub(crate) agnus: Agnus,
@@ -54,6 +58,11 @@ pub struct Hardware {
     next_disk: Option<(Disk, u32)>,
     /// Colour clocks since power on.
     clock: u64,
+    /// The last colour clock, whose pixels are not drawn yet.
+    undrawn: Option<(u16, u16, bool)>,
+    /// The interrupt level after each of the last eight colour clocks, four bits
+    /// each, the latest lowest.
+    interrupt_levels: u32,
     frame: Vec<u16>,
     sound: Vec<[f32; 2]>,
     frames: u64,
@@ -79,6 +88,8 @@ impl Hardware {
             drive: Drive::new(),
             next_disk: None,
             clock: 0,
+            undrawn: None,
+            interrupt_levels: 0,
             frame: vec![0; FRAME_WIDTH * FRAME_HEIGHT],
             sound: Vec::new(),
             frames: 0,
@@ -191,7 +202,10 @@ impl Hardware {
     /// Runs all chips for one colour clock and gives its bus slot to the first
     /// that wants it. Returns whether the slot was left for the CPU.
     fn tick(&mut self, cpu_waiting: bool) -> bool {
-        let taken = self.fixed_slot() || self.copper_slot() || self.blitter_slot(cpu_waiting);
+        self.draw();
+        let taken = self.fixed_slot();
+        let taken = self.copper_slot(taken) || taken;
+        let taken = self.blitter_slot(taken, cpu_waiting) || taken;
         if self.clock.is_multiple_of(BIT_CLOCKS) && self.drive.motor() {
             self.disk_bit();
         }
@@ -199,7 +213,7 @@ impl Hardware {
         if let Some(byte) = self.keyboard.tick() {
             self.cia_a.receive(byte);
         }
-        self.denise.draw(self.agnus.v, self.agnus.h, self.agnus.in_window);
+        self.undrawn = Some((self.agnus.v, self.agnus.h, self.agnus.in_window));
         self.clock += 1;
         if self.clock.is_multiple_of(E_CLOCK) {
             self.cia_a.tick();
@@ -219,7 +233,16 @@ impl Hardware {
         if self.cia_b.irq() {
             self.paula.intreq |= irq::EXTER;
         }
+        self.interrupt_levels = self.interrupt_levels << 4 | self.paula.level() as u32;
         !taken
+    }
+
+    /// Draws the pixels of the last colour clock. This comes late because they
+    /// already show what the CPU writes at its end.
+    fn draw(&mut self) {
+        if let Some((v, h, in_window)) = self.undrawn.take() {
+            self.denise.draw(v, h, in_window);
+        }
     }
 
     /// DMA that has a fixed place in the line.
@@ -233,6 +256,7 @@ impl Hardware {
     }
 
     fn start_line(&mut self) {
+        self.draw();
         self.denise.start_line();
         self.audio.start_line();
         self.cia_b.tick_tod();
@@ -251,7 +275,7 @@ impl Hardware {
         self.frames += 1;
         self.cia_a.tick_tod();
         self.mouse.start_frame();
-        self.copper.jump(0);
+        self.copper.start_frame();
         self.paula.intreq |= irq::VERTB;
     }
 
@@ -353,11 +377,11 @@ impl Bus for Hardware {
     }
 
     fn interrupt_level(&mut self) -> u8 {
-        self.paula.level()
+        (self.interrupt_levels >> (4 * INTERRUPT_DELAY) & 7) as u8
     }
 
     fn acknowledge_interrupt(&mut self, level: u8) -> u8 {
-        self.wait_for(Region::Cia);
+        self.idle(4);
         24 + level
     }
 

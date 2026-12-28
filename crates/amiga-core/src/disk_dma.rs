@@ -24,6 +24,7 @@ enum Mode {
     Write,
 }
 
+#[derive(Clone)]
 pub(crate) struct DiskController {
     pub pointer: u32,
     pub sync: u16,

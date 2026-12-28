@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 const MAX_STEP: i32 = 100;
 
 /// The mouse in port 1.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Mouse {
     /// Movement that software has not seen yet.
     waiting: [i32; 2],
@@ -70,6 +70,7 @@ const RIGHT_AMIGA: u8 = 0x67;
 
 /// The keyboard has its own processor and sends one byte per key event. The
 /// Amiga has to confirm each.
+#[derive(Clone)]
 pub(crate) struct Keyboard {
     queue: VecDeque<u8>,
     down: u128,

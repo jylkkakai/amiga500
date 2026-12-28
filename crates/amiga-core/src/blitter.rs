@@ -60,10 +60,19 @@ const SEQUENCES: [&[Slot]; 16] = [
     &[RA, RB, RC],
     &[RA, RB, RC, WD],
 ];
+/// Fill mode needs another cycle for these: D, BD, AD and ABD.
+const FILL_SEQUENCES: [&[Slot]; 4] = [&[WD, NO, NO], &[RB, NO, WD, NO], &[RA, NO, WD], &[RA, RB, NO, WD]];
 const LINE_SEQUENCE: &[Slot] = &[NO, RC, NO, WD];
+const LINE_SEQUENCE_WITH_B: &[Slot] = &[NO, RB, NO, RC, NO, WD];
+/// Passes after the last dot.
+const LINE_FINAL_SEQUENCE: &[Slot] = &[NO, NO];
+/// Slots that pass before the Blitter starts, not counting the one with the write
+/// to BLTSIZE. The last of them has to be free.
+const START_SLOTS: u8 = 2;
 /// Writes the last word.
 const FINAL_SEQUENCE: &[Slot] = &[NO, WD];
 
+#[derive(Clone)]
 pub(crate) struct Blitter {
     pub con0: u16,
     pub con1: u16,
@@ -81,6 +90,8 @@ pub(crate) struct Blitter {
     column: u16,
     row: u16,
     slot: usize,
+    /// Slots to go before the first word.
+    pub delay: u8,
     finishing: bool,
     /// Previous words of A and B, for the shifters.
     previous: [u16; 2],
@@ -138,6 +149,7 @@ impl Blitter {
             column: 0,
             row: 0,
             slot: 0,
+            delay: 0,
             finishing: false,
             previous: [0; 2],
             b_shifted: 0,
@@ -164,6 +176,7 @@ impl Blitter {
         self.height = if size >> 6 == 0 { 1024 } else { size >> 6 };
         self.width = if size & 63 == 0 { 64 } else { size & 63 };
         (self.column, self.row, self.slot) = (0, 0, 0);
+        self.delay = START_SLOTS;
         self.finishing = false;
         self.previous[A] = 0;
         if self.con0 & USE_B != 0 {
@@ -177,12 +190,15 @@ impl Blitter {
     }
 
     fn sequence(&self) -> &'static [Slot] {
-        if self.finishing {
-            FINAL_SEQUENCE
-        } else if self.con1 & LINE != 0 {
-            LINE_SEQUENCE
-        } else {
-            SEQUENCES[(self.con0 >> 8 & 0xf) as usize]
+        let line = self.con1 & LINE != 0;
+        let fill = self.con1 & (FILL_INCLUSIVE | FILL_EXCLUSIVE) != 0;
+        match (line, self.finishing) {
+            (true, true) => LINE_FINAL_SEQUENCE,
+            (true, false) if self.con0 & USE_B != 0 => LINE_SEQUENCE_WITH_B,
+            (true, false) => LINE_SEQUENCE,
+            (false, true) => FINAL_SEQUENCE,
+            _ if fill && self.con0 & (USE_C | USE_D) == USE_D => FILL_SEQUENCES[(self.con0 >> 10 & 3) as usize],
+            _ => SEQUENCES[(self.con0 >> 8 & 0xf) as usize],
         }
     }
 
@@ -296,11 +312,21 @@ impl Blitter {
 impl Hardware {
     /// Runs the Blitter in a slot nobody else has taken. Returns whether it
     /// used the bus.
-    pub(crate) fn blitter_slot(&mut self, cpu_waiting: bool) -> bool {
+    pub(crate) fn blitter_slot(&mut self, taken: bool, cpu_waiting: bool) -> bool {
         if !self.blitter.busy || !self.agnus.dma_enabled(dma::BLITTER) {
             return false;
         }
+        if self.blitter.delay > 0 {
+            if !taken || self.blitter.delay > 1 {
+                self.blitter.delay -= 1;
+            }
+            return false;
+        }
         let slot = self.blitter.sequence()[self.blitter.slot];
+        // The Blitter is done even if its last write has to wait.
+        if taken && !(self.blitter.finishing && self.blitter.slot == 1) {
+            return false;
+        }
         if slot == Slot::Idle {
             self.blitter.cpu_waits = 0;
             self.finish_slot();
@@ -346,7 +372,7 @@ impl Hardware {
         let line = blitter.con1 & LINE != 0;
         blitter.slot += 1;
         // A line is worked out between its read and its write.
-        if line && !blitter.finishing && blitter.slot == 3 {
+        if line && !blitter.finishing && blitter.slot + 1 == blitter.sequence().len() {
             blitter.compute_dot();
         }
         if blitter.slot < blitter.sequence().len() {
@@ -357,9 +383,7 @@ impl Hardware {
             self.blitter_done();
         } else if line {
             blitter.row += 1;
-            if blitter.row == blitter.height {
-                self.blitter_done();
-            }
+            blitter.finishing = blitter.row == blitter.height;
         } else {
             blitter.compute();
             if blitter.next_word() {

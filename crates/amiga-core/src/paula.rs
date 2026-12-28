@@ -16,7 +16,7 @@ pub(crate) mod irq {
 /// CPU level of each interrupt source, from bit 0.
 const LEVELS: [u8; 14] = [1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 6];
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Paula {
     pub intena: u16,
     pub intreq: u16,

@@ -24,8 +24,10 @@ The behaviour we chose is covered by `crates/amiga-core/tests/cpu.rs`.
 
 ## Custom chips
 
-There is no independent test suite for these before M5. Our own tests follow the
-Hardware Reference Manual.
+Our own tests follow the Hardware Reference Manual, and vAmigaTS for timing that
+the manual does not describe. Its reference pictures come from the vAmiga
+emulator, whose author checks them against real Amigas, so they share any
+mistakes vAmiga has.
 
 - Floppy: only DF0, only ADF images. The motor reaches its speed at once, and
   there are no weak bits or odd track lengths, so copy protection does not work.
@@ -35,9 +37,10 @@ Hardware Reference Manual.
 - Playfield priorities above 4 in BPLCON2, which are not allowed, do not have the
   side effects of the real chip.
 - HAM and interlace are only tested with our own pictures, not with a program.
-- Simplified until M5: the exact pixel at which a register write takes effect,
-  start-up delays of the Blitter and Copper, the extra Blitter cycle in some fill
-  modes, and the delay from an interrupt request to the CPU.
+- Most vAmigaTS tests still differ from their reference; see the table in
+  `PLAN.md`. The main causes known so far are small differences in how the CPU
+  and the Blitter share the bus, and the exact pixel at which some display and
+  sprite registers take effect.
 - The serial port accepts data and discards it at once.
 - Encoded Amiga Forever ROMs are rejected with a message.
 - There is no real-time clock.

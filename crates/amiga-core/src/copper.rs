@@ -4,22 +4,38 @@
 use crate::agnus::dma;
 use crate::Hardware;
 
+/// The Copper gets every other slot, but never this one.
+const FORBIDDEN_SLOT: u16 = 0xe0;
+/// Slots that pass before the Copper reads its new list, if the CPU, the Copper
+/// itself or the start of a picture sends it there.
+const JUMP_SLOTS: u8 = 1;
+const OWN_JUMP_SLOTS: u8 = 4;
+const FRAME_JUMP_SLOTS: u8 = 2;
+/// The position that the Copper compares, relative to its slot.
+const COMPARE_AHEAD: u16 = 2;
+
+/// What the Copper does with its next slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
-    /// After a jump, two words are read and thrown away.
-    Jump,
-    Jumped,
-    /// About to read the first word of an instruction.
+    /// After a jump, some slots pass and two words are read and thrown away.
+    Jump {
+        slots: u8,
+    },
+    /// Read the first word of an instruction.
     Fetch,
-    /// About to read the second word.
+    /// Read the second word.
     Operand,
-    Waiting,
-    /// One more cycle passes after a wait is over.
-    WakeUp,
+    /// WAIT and SKIP first let a slot pass.
+    PrepareWait,
+    PrepareSkip,
+    /// Compare the beam. This too needs a slot that is free.
+    Wait,
+    Skip,
     /// Stopped by a write to a protected register, until the next restart.
     Stopped,
 }
 
+#[derive(Clone)]
 pub(crate) struct Copper {
     pub locations: [u32; 2],
     /// COPCON: may write the registers from $40 up to $7e.
@@ -28,6 +44,8 @@ pub(crate) struct Copper {
     ir: [u16; 2],
     state: State,
     skip_next: bool,
+    /// Has to use the slot after the forbidden one.
+    late: bool,
 }
 
 impl Copper {
@@ -39,14 +57,23 @@ impl Copper {
             ir: [0; 2],
             state: State::Stopped,
             skip_next: false,
+            late: false,
         }
     }
 
     /// Restarts from list 0 or 1.
     pub fn jump(&mut self, list: usize) {
         self.pc = self.locations[list];
-        self.state = State::Jump;
+        self.state = State::Jump { slots: JUMP_SLOTS };
         self.skip_next = false;
+    }
+
+    /// Restarts from list 0 at the start of a picture.
+    pub fn start_frame(&mut self) {
+        self.jump(0);
+        self.state = State::Jump {
+            slots: FRAME_JUMP_SLOTS,
+        };
     }
 
     /// Compares the beam with the position of a WAIT or SKIP.
@@ -64,21 +91,35 @@ impl Copper {
 }
 
 impl Hardware {
-    /// Runs the Copper in a slot that is free. Returns whether it used the bus.
-    pub(crate) fn copper_slot(&mut self) -> bool {
-        // The Copper only gets every other slot.
-        if self.agnus.h & 1 != 0 || !self.agnus.dma_enabled(dma::COPPER) {
+    /// Runs the Copper. Returns whether it kept others from using the slot,
+    /// which may be taken already.
+    pub(crate) fn copper_slot(&mut self, taken: bool) -> bool {
+        if !self.agnus.dma_enabled(dma::COPPER) {
+            return false;
+        }
+        let h = self.agnus.h;
+        // A read that wanted the forbidden slot gets the one after it.
+        let late = std::mem::take(&mut self.copper.late);
+        if h & 1 != 0 && !late {
             return false;
         }
         match self.copper.state {
-            State::Stopped => false,
-            State::Jump => {
-                self.copper.state = State::Jumped;
-                true
+            State::Stopped => return false,
+            _ if taken => return false,
+            State::Jump { .. } | State::Fetch | State::Operand if h == FORBIDDEN_SLOT => {
+                self.copper.late = true;
+                return true;
             }
-            State::Jumped => {
-                self.copper.state = State::Fetch;
-                true
+            _ if h == FORBIDDEN_SLOT => return false,
+            _ => {}
+        }
+        match self.copper.state {
+            State::Jump { slots } => {
+                self.copper.state = match slots {
+                    1 => State::Fetch,
+                    _ => State::Jump { slots: slots - 1 },
+                };
+                slots <= 2
             }
             State::Fetch => {
                 self.copper.ir[0] = self.copper_read();
@@ -90,16 +131,26 @@ impl Hardware {
                 self.copper_execute();
                 true
             }
-            State::Waiting => {
+            State::PrepareWait => {
+                self.copper.state = State::Wait;
+                false
+            }
+            State::PrepareSkip => {
+                self.copper.state = State::Skip;
+                false
+            }
+            State::Wait => {
                 if self.copper_condition() {
-                    self.copper.state = State::WakeUp;
+                    self.copper.state = State::Fetch;
                 }
                 false
             }
-            State::WakeUp => {
+            State::Skip => {
+                self.copper.skip_next = self.copper_condition();
                 self.copper.state = State::Fetch;
                 false
             }
+            State::Stopped => false,
         }
     }
 
@@ -110,7 +161,8 @@ impl Hardware {
     }
 
     fn copper_condition(&self) -> bool {
-        self.copper.beam_reached(self.agnus.v, self.agnus.h) && !(self.copper.waits_for_blitter() && self.blitter.busy)
+        let (v, h) = self.agnus.beam(COMPARE_AHEAD);
+        self.copper.beam_reached(v, h) && !(self.copper.waits_for_blitter() && self.blitter.busy)
     }
 
     fn copper_execute(&mut self) {
@@ -123,11 +175,18 @@ impl Hardware {
                 self.copper.state = State::Stopped;
             } else if !skipped {
                 self.write_custom(reg, second);
+                if reg == 0x058 {
+                    // The Blitter still sees this slot.
+                    self.blitter.delay += 2;
+                }
+                if let State::Jump { slots } = &mut self.copper.state {
+                    *slots = OWN_JUMP_SLOTS;
+                }
             }
         } else if second & 1 == 0 {
-            self.copper.state = State::Waiting;
+            self.copper.state = State::PrepareWait;
         } else {
-            self.copper.skip_next = self.copper_condition();
+            self.copper.state = State::PrepareSkip;
         }
     }
 }

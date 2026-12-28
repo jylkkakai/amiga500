@@ -23,6 +23,7 @@ impl fmt::Display for RomError {
 
 impl std::error::Error for RomError {}
 
+#[derive(Clone)]
 pub(crate) struct Memory {
     chip: Vec<u16>,
     slow: Vec<u16>,
