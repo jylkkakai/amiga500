@@ -178,14 +178,23 @@ impl Agnus {
         }
     }
 
+    fn fetch_starts(&self, h: u16) -> bool {
+        self.fetch == Fetch::Before
+            && h == (self.ddfstrt & 0xfc).max(FIRST_FETCH)
+            && self.in_window
+            && self.dma_enabled(dma::BITPLANES)
+    }
+
+    /// Whether bitplane DMA leaves this slot to the sprites. It takes all of
+    /// theirs, not only those that it uses, and one more before it starts.
+    pub fn sprites_allowed(&self) -> bool {
+        !matches!(self.fetch, Fetch::Active { .. }) && !self.fetch_starts(self.h + 1)
+    }
+
     /// Runs the bitplane sequencer for this slot. Returns the plane (from 0)
     /// and the address to fetch, if any.
     pub fn bitplane_slot(&mut self) -> Option<(usize, u32)> {
-        if self.fetch == Fetch::Before
-            && self.h == (self.ddfstrt & 0xfc).max(FIRST_FETCH)
-            && self.in_window
-            && self.dma_enabled(dma::BITPLANES)
-        {
+        if self.fetch_starts(self.h) {
             self.fetch = Fetch::Active {
                 slot: 0,
                 last: self.is_last_unit(self.h),

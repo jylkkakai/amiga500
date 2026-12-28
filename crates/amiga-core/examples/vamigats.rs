@@ -45,26 +45,41 @@ struct Test {
     name: String,
     disk: PathBuf,
     reference: Vec<u16>,
+    /// The reference shows the levels 1 and 2 as black.
+    dark_levels_lost: bool,
     frames: u32,
     right_button: bool,
 }
 
-/// The references have eight bits per colour, by two different formulas.
-fn level(value: u8, bright: bool) -> u16 {
+/// The references have eight bits per colour, by two different formulas. The
+/// older one makes the levels 1 and 2 as black as 0.
+fn level(value: u8, old: bool) -> u16 {
     const NEW: [u8; 16] = [0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240];
-    const OLD: [u8; 16] = [0, 9, 21, 28, 43, 56, 72, 89, 106, 123, 141, 160, 178, 197, 216, 236];
-    let table = if bright { OLD } else { NEW };
+    const OLD: [u8; 16] = [0, 0, 0, 28, 43, 56, 72, 89, 106, 123, 141, 160, 178, 197, 216, 236];
+    let table = if old { OLD } else { NEW };
     (0..16).min_by_key(|&n| table[n as usize].abs_diff(value)).unwrap()
 }
 
-fn read_reference(path: &Path) -> Vec<u16> {
+/// Returns the colours, and whether they lack the levels 1 and 2.
+fn read_reference(path: &Path) -> (Vec<u16>, bool) {
     let raw = std::fs::read(path).unwrap();
     let old = raw
         .iter()
         .any(|value| [236, 216, 197, 141, 123, 89, 72].contains(value));
-    raw.chunks(3)
+    let colors = raw
+        .chunks(3)
         .map(|rgb| rgb.iter().fold(0, |color, &value| color << 4 | level(value, old)))
-        .collect()
+        .collect();
+    (colors, old)
+}
+
+/// Our colour as the older references would show it.
+fn without_dark_levels(color: u16) -> u16 {
+    [0, 4, 8]
+        .into_iter()
+        .filter(|shift| color >> shift & 15 > 2)
+        .map(|shift| color & 15 << shift)
+        .sum()
 }
 
 fn find_tests(directory: &Path, root: &Path, filter: &str, ecs: bool, tests: &mut Vec<Test>) {
@@ -101,10 +116,12 @@ fn find_tests(directory: &Path, root: &Path, filter: &str, ecs: bool, tests: &mu
             .lines()
             .filter_map(|line| line.strip_prefix("wait ")?.split(' ').next()?.parse::<u32>().ok())
             .sum();
+        let (reference, dark_levels_lost) = read_reference(path);
         tests.push(Test {
             name,
             disk,
-            reference: read_reference(path),
+            reference,
+            dark_levels_lost,
             frames: seconds * 50,
             right_button: script.contains("mouse1 press right"),
         });
@@ -174,7 +191,12 @@ fn main() {
             scope.spawn(|| loop {
                 let index = next.fetch_add(1, Ordering::Relaxed);
                 let Some(test) = tests.get(index) else { break };
-                let picture = cut(&run(&booted, test), LEFT, TOP);
+                let mut picture = cut(&run(&booted, test), LEFT, TOP);
+                if test.dark_levels_lost {
+                    picture
+                        .iter_mut()
+                        .for_each(|color| *color = without_dark_levels(*color));
+                }
                 let differences = picture.iter().zip(&test.reference).filter(|(a, b)| a != b).count();
                 results.lock().unwrap()[index] = differences;
                 if let Some(directory) = dump.as_ref().filter(|_| differences > 0) {

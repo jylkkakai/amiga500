@@ -45,6 +45,24 @@ impl Hardware {
         }
     }
 
+    /// Lets a write to a bitplane or sprite pointer take effect. It comes one
+    /// clock late: if DMA has just used the pointer, which writes it back
+    /// incremented, the new value is lost.
+    pub(crate) fn finish_pointer_write(&mut self, used: Option<u16>) {
+        let Some((reg, value)) = self.pointer_write.take() else {
+            return;
+        };
+        if used == Some(reg & !2) {
+            return;
+        }
+        let pointer = if reg < 0x120 {
+            &mut self.agnus.bpl_pointers[(reg - 0x0e0) as usize / 4]
+        } else {
+            &mut self.sprites[(reg - 0x120) as usize / 4].pointer
+        };
+        set_pointer(pointer, reg, value);
+    }
+
     pub(crate) fn write_custom(&mut self, reg: u16, value: u16) {
         match reg {
             0x020 | 0x022 => set_pointer(&mut self.disk.pointer, reg - 0x020, value),
@@ -108,10 +126,7 @@ impl Hardware {
                 let channel = (reg - 0x0a0) as usize / 16;
                 self.write_audio(channel, reg & 14, value);
             }
-            0x0e0..=0x0f6 => {
-                let plane = (reg - 0x0e0) as usize / 4;
-                set_pointer(&mut self.agnus.bpl_pointers[plane], reg - 0x0e0, value);
-            }
+            0x0e0..=0x0f6 | 0x120..=0x13e => self.pointer_write = Some((reg, value)),
             0x100 => {
                 self.agnus.bplcon0 = value;
                 self.denise.bplcon0 = value;
@@ -123,15 +138,11 @@ impl Hardware {
             0x110..=0x11a => {
                 self.denise.write_plane((reg - 0x110) as usize / 2, value, self.agnus.h);
             }
-            0x120..=0x13e => {
-                let sprite = (reg - 0x120) as usize / 4;
-                set_pointer(&mut self.sprites[sprite].pointer, reg - 0x120, value);
-            }
             0x140..=0x17e => {
                 let sprite = (reg - 0x140) as usize / 8;
                 match reg & 6 {
-                    0 => self.sprites[sprite].set_position(value),
-                    2 => self.sprites[sprite].set_control(value),
+                    0 => self.sprites[sprite].set_position(value, self.sprite_line()),
+                    2 => self.sprites[sprite].set_control(value, self.sprite_line()),
                     _ => {}
                 }
                 self.denise.write_sprite(sprite, reg & 6, value);

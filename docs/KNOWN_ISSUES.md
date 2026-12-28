@@ -37,6 +37,13 @@ mistakes vAmiga has.
 - Playfield priorities above 4 in BPLCON2, which are not allowed, do not have the
   side effects of the real chip.
 - HAM and interlace are only tested with our own pictures, not with a program.
+- Collisions between the two playfields (CLXDAT bit 0) follow the manual. The
+  reference pictures of 14 vAmigaTS tests (`sprcoll*`) never show that bit, so
+  these tests fail. The scripts next to them say that vAmiga has collisions
+  turned off by default, and that is probably how the pictures were made.
+- The last three lines of the picture in 11 vAmigaTS tests (`sprites1` to `7`,
+  `sprdma1` to `3`, `reenable1`) differ because other data is in memory there. The
+  reason is not known.
 - Most vAmigaTS tests still differ from their reference; see the table in
   `PLAN.md`. Many Blitter timing tests would match if the CPU were one colour
   clock later. The cause is not known. Other differences are in the exact pixel

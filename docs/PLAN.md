@@ -141,18 +141,22 @@ Turrican II.
 **Done when:** open-ended. Progress is measured as the number of vAmigaTS tests
 that match their reference images exactly.
 
-| Group | Before M5 | After Copper and Blitter work |
-|---|---|---|
-| Agnus/Copper | 8 | 57 of 109 |
-| Agnus/DDF | 0 | 13 of 62 |
-| Agnus/DIW | 4 | 17 of 31 |
-| Agnus/Registers | 1 | 36 of 123 |
-| Denise/DIW | 2 | 6 of 15 |
-| Denise/Misc and Modes | 0 | 0 of 5 |
-| Denise/Sprites | 10 | 22 of 102 |
-| Mainboard/UART | 0 | 6 of 22 |
-| Paula/Interrupts | 3 | 27 of 82 |
-| All with a reference for the original chips | 28 | 184 of 551 |
+| Group | Before M5 | After Copper and Blitter work | After sprite work |
+|---|---|---|---|
+| Agnus/Copper | 8 | 57 | 57 of 109 |
+| Agnus/DDF | 0 | 13 | 13 of 62 |
+| Agnus/DIW | 4 | 17 | 17 of 31 |
+| Agnus/Registers | 1 | 36 | 55 of 123 |
+| Denise/DIW | 2 | 6 | 7 of 15 |
+| Denise/Misc and Modes | 0 | 0 | 1 of 5 |
+| Denise/Sprites | 10 | 22 | 74 of 102 |
+| Mainboard/UART | 0 | 6 | 6 of 22 |
+| Paula/Interrupts | 3 | 27 | 27 of 82 |
+| All with a reference for the original chips | 28 | 184 | 257 of 551 |
+
+Of the 73 tests gained in the last step, 21 are no change in the emulator: older
+reference pictures show the two darkest colour levels as black, and the
+comparison now allows for that.
 
 Run them with `scripts/fetch-vamigats.sh` (2.8 GB) and
 `cargo run --release --example vamigats -- --list`. The option `--ecs` adds tests

@@ -58,6 +58,8 @@ pub struct Hardware {
     next_disk: Option<(Disk, u32)>,
     /// Colour clocks since power on.
     clock: u64,
+    /// A write to a bitplane or sprite pointer in the last colour clock.
+    pub(crate) pointer_write: Option<(u16, u16)>,
     /// The last colour clock, whose pixels are not drawn yet.
     undrawn: Option<(u16, u16, bool)>,
     /// The interrupt level after each of the last eight colour clocks, four bits
@@ -88,6 +90,7 @@ impl Hardware {
             drive: Drive::new(),
             next_disk: None,
             clock: 0,
+            pointer_write: None,
             undrawn: None,
             interrupt_levels: 0,
             frame: vec![0; FRAME_WIDTH * FRAME_HEIGHT],
@@ -204,6 +207,7 @@ impl Hardware {
     fn tick(&mut self, cpu_waiting: bool) -> bool {
         self.draw();
         let taken = self.fixed_slot();
+        self.sprite_clock();
         let taken = self.copper_slot(taken) || taken;
         let taken = self.blitter_slot(taken, cpu_waiting) || taken;
         if self.clock.is_multiple_of(BIT_CLOCKS) && self.drive.motor() {
@@ -248,11 +252,14 @@ impl Hardware {
     /// DMA that has a fixed place in the line.
     fn fixed_slot(&mut self) -> bool {
         if let Some((plane, addr)) = self.agnus.bitplane_slot() {
+            self.finish_pointer_write(Some(0x0e0 + plane as u16 * 4));
             let word = self.memory.chip(addr);
             self.denise.write_plane(plane, word, self.agnus.h);
             return true;
         }
-        self.agnus.is_refresh() || self.disk_slot() || self.audio_slot() || self.sprite_slot()
+        let sprite = self.sprite_slot();
+        self.finish_pointer_write(sprite.map(|number| 0x120 + number * 4));
+        sprite.is_some() || self.agnus.is_refresh() || self.disk_slot() || self.audio_slot()
     }
 
     fn start_line(&mut self) {

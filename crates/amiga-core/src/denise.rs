@@ -70,6 +70,13 @@ pub(crate) struct Denise {
     pub clxcon: u16,
     collisions: u16,
     sprites: [Sprite; 8],
+    /// A write to a sprite register in the last colour clock: sprite, register
+    /// and value.
+    sprite_write: Option<(usize, u16, u16)>,
+    /// Sprites only appear after the first write to BPL1DAT on a line.
+    sprites_shown: bool,
+    /// BPL1DAT was written in the last colour clock.
+    show_sprites: bool,
     /// False if no sprite can appear on this line, which is most of the time.
     sprites_busy: bool,
     /// The picture being drawn, as 12-bit colours.
@@ -97,6 +104,9 @@ impl Denise {
             clxcon: 0,
             collisions: 0,
             sprites: Default::default(),
+            sprite_write: None,
+            sprites_shown: false,
+            show_sprites: false,
             sprites_busy: false,
             canvas: vec![0; FRAME_WIDTH * FRAME_HEIGHT],
         }
@@ -107,11 +117,25 @@ impl Denise {
         self.bpl_data[plane] = word;
         if plane == 0 {
             self.staged = Some((self.bpl_data, h * 2 + 3));
+            self.show_sprites = true;
         }
     }
 
     /// Writes SPRxPOS (0), SPRxCTL (2), SPRxDATA (4) or SPRxDATB (6).
     pub fn write_sprite(&mut self, number: usize, register: u16, value: u16) {
+        self.sprite_write = Some((number, register, value));
+    }
+
+    /// Lets a write take effect. Data does so after the first of the two pixels
+    /// of its colour clock, and the position after the second.
+    fn finish_sprite_write(&mut self, pixel: u16) {
+        let Some((number, register, value)) = self.sprite_write else {
+            return;
+        };
+        if pixel == 0 && register < 4 {
+            return;
+        }
+        self.sprite_write = None;
         let sprite = &mut self.sprites[number];
         match register {
             0 => sprite.x = sprite.x & 1 | (value & 0xff) << 1,
@@ -199,7 +223,7 @@ impl Denise {
 
     /// Colour of a pixel in the display window.
     fn color(&mut self, bits: usize, sprite: Option<(usize, u16)>) -> u16 {
-        if sprite.is_none() && bits < 32 && self.bplcon0 & (HAM | DUAL_PLAYFIELD) == 0 {
+        if sprite.is_none() && bits < 16 && self.bplcon0 & (HAM | DUAL_PLAYFIELD) == 0 {
             return self.palette[bits];
         }
         // Sprite pairs below these numbers are in front of the playfields.
@@ -208,11 +232,15 @@ impl Denise {
             let first = bits & 1 | bits >> 1 & 2 | bits >> 2 & 4;
             let second = bits >> 1 & 1 | bits >> 2 & 2 | bits >> 3 & 4;
             let second_in_front = self.bplcon2 & 0x40 != 0;
-            if second != 0 && (first == 0 || second_in_front) {
+            let (number, playfield) = if second != 0 && (first == 0 || second_in_front) {
                 (8 + second, 1)
             } else {
                 (first, 0)
-            }
+            };
+            // Priorities that are not allowed hide the colours.
+            (if priority[playfield] > 4 { 0 } else { number }, playfield)
+        } else if priority[1] > 4 && bits & 16 != 0 {
+            (bits & 32 | 16, 1)
         } else {
             (bits, 1)
         };
@@ -268,6 +296,10 @@ impl Denise {
         } else {
             vertical_window
         };
+        // The end of the line before still shows its sprites.
+        if h == LINE_START {
+            self.sprites_shown = false;
+        }
         let hires = self.bplcon0 & HIRES != 0;
         let planes = (self.bplcon0 >> 12 & 7).min(6) as usize;
         let empty = !self.sprites_busy && self.staged.is_none() && !self.ready[0] && !self.ready[1];
@@ -283,6 +315,7 @@ impl Denise {
             }
             let visible = self.in_window && in_line;
             if empty {
+                self.finish_sprite_write(i);
                 self.held = self.palette[0];
                 if visible {
                     self.detect_collisions(0, 0);
@@ -293,16 +326,29 @@ impl Denise {
             let first = self.next_bits(planes);
             let second = if hires { self.next_bits(planes) } else { first };
             let sprite = self.next_sprite_pixel(x);
+            self.finish_sprite_write(i);
+            let mut shown = [self.sprites_shown; 2];
+            if i == 1 && std::mem::take(&mut self.show_sprites) {
+                self.sprites_shown = true;
+                shown[1] = true;
+            }
             if !visible {
+                // Sprites also collide under the border.
+                if sprite.pairs != 0 {
+                    self.detect_collisions(first, sprite.pairs);
+                }
                 self.held = self.palette[0];
                 continue;
             }
+            let fronts = shown.map(|shown| sprite.front.filter(|_| shown));
             let pair = &mut colors[i as usize * 2..][..2];
             self.detect_collisions(first, sprite.pairs);
-            pair.fill(self.color(first, sprite.front));
+            pair.fill(self.color(first, fronts[0]));
             if hires {
                 self.detect_collisions(second, sprite.pairs);
-                pair[1] = self.color(second, sprite.front);
+            }
+            if hires || fronts[0] != fronts[1] {
+                pair[1] = self.color(second, fronts[1]);
             }
         }
         if let Some(place) = Self::place(v, h) {

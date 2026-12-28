@@ -742,6 +742,110 @@ fn sprite_priority_against_the_picture() {
     assert_eq!(sprite_picture(None, 0, 0xffff), [1; 8]);
 }
 
+/// Lines of the next test pictures that have a sprite.
+const SPRITE_TOP: usize = 100;
+
+/// Shows one of the sprites, which is one pixel wide, in lines 100 to 103 at a
+/// horizontal position. An image of two pixels follows in memory for every line
+/// from 104. Returns the sprite pixels of some lines from the top of the image
+/// on, as positions of the beam counter.
+fn sprite_lines(sprite: u16, x: u16, registers: &[(u32, u16)], list: &[u16]) -> Vec<Vec<usize>> {
+    let mut machine = machine(&[FOREVER]);
+    let top = SPRITE_TOP as u16;
+    let mut words = vec![top << 8 | x >> 1, (top + 4) << 8 | x & 1];
+    words.extend([0x8000, 0].repeat(4));
+    words.extend([0xc000, 0].repeat(40));
+    write_words(&mut machine, 0x3000, &words);
+    write_words(&mut machine, 0x3400, &[0xe000, 0].repeat(40));
+    let mut start = Vec::new();
+    for number in 0..8 {
+        let address = if number == sprite { 0x3000 } else { 0x3800 };
+        start.extend([0x0120 + number * 4, 0, 0x0122 + number * 4, address]);
+    }
+    write_words(&mut machine, 0x2000, &[&start, list, &[0xffff, 0xfffe]].concat());
+    write_long(&mut machine, CUSTOM + COP1LC, 0x2000);
+    for color in 17..32 {
+        set(&mut machine, &[(COLOR00 + color * 2, 0xfff)]);
+    }
+    set(
+        &mut machine,
+        &[(0x08e, 0x2c81), (0x090, 0x2cc1), (0x092, 0x38), (0x094, 0xd0)],
+    );
+    set(&mut machine, &[(0x100, 0x1200), (0x104, 0x24)]);
+    set(&mut machine, registers);
+    // The bitmap is empty memory.
+    set(&mut machine, &[(0x0e0, 1), (COPJMP1, 0), (DMACON, 0x83a0)]);
+    machine.run_frame();
+    machine.run_frame();
+    let lines = machine.hardware.frame().chunks(FRAME_WIDTH).skip(SPRITE_TOP);
+    lines
+        .take(6)
+        .map(|line| {
+            (0..FRAME_WIDTH / 2)
+                .filter(|&x| line[x * 2] != 0)
+                .map(|x| x + FRAME_START / 2)
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn sprites_stop_only_when_the_line_matches() {
+    let none = Vec::new();
+    let one = vec![201];
+    let two = vec![201, 202];
+    let normal = [&one, &one, &one, &one, &none, &none].map(Clone::clone);
+    assert_eq!(sprite_lines(0, 200, &[], &[]), normal);
+    // The stop line changes before it is reached.
+    let changed = sprite_lines(0, 200, &[], &[0x6601, 0xfffe, 0x0142, 0]);
+    assert_eq!(changed, [&one, &one, &one, &one, &two, &two].map(Clone::clone));
+    // It changes to the current line, too late for the comparison at its start.
+    let now = sprite_lines(0, 200, &[], &[0x6641, 0xfffe, 0x0142, 0x6600]);
+    assert_eq!(now[2], none, "writing SPRxCTL turns the image off");
+    assert_eq!(now[3], none);
+}
+
+#[test]
+fn sprites_need_a_line_with_bitplane_data() {
+    let list = [0x0100, 0x0200, 0x6601, 0xfffe, 0x0100, 0x1200];
+    let lines = sprite_lines(0, 200, &[], &list);
+    assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), [0, 0, 1, 1, 0, 0]);
+}
+
+#[test]
+fn bitplane_dma_stops_sprite_dma() {
+    let visible = |sprite, ddfstrt| {
+        let lines = sprite_lines(sprite, 200, &[(0x092, ddfstrt)], &[]);
+        lines.iter().map(Vec::len).collect::<Vec<_>>() == [1, 1, 1, 1, 0, 0]
+    };
+    assert!((0..8).all(|sprite| visible(sprite, 0x38)));
+    assert_eq!(
+        [3, 4, 5, 6, 7].map(|sprite| visible(sprite, 0x28)),
+        [true, false, false, false, false]
+    );
+}
+
+/// A pointer that DMA uses in the next slot keeps its old value.
+#[test]
+fn late_write_to_a_sprite_pointer_is_lost() {
+    // Sprite 0 has the slots $15 and $17. The Copper writes in slot $12 or $14.
+    let width = |wait| sprite_lines(0, 200, &[], &[wait, 0xfffe, 0x0122, 0x3400])[2].len();
+    assert_eq!([width(0x6611), width(0x6613)], [3, 1]);
+}
+
+/// A write to a sprite register shows after the first pixel of its clock if it
+/// is data, and after the second if it is the position.
+#[test]
+fn sprite_registers_take_effect_at_an_exact_pixel() {
+    // The write is in slot $80, at pixels 256 and 257.
+    let row = |x, register, value| sprite_lines(0, x, &[], &[0x667f, 0xfffe, register, value])[2].clone();
+    assert_eq!(row(256, 0x0144, 0xe000), [257]);
+    assert_eq!(row(257, 0x0144, 0xe000), [258, 259, 260]);
+    assert_eq!(row(256, 0x0140, 0x6490), [257, 289]);
+    assert_eq!(row(257, 0x0140, 0x6490), [258, 290]);
+    assert_eq!(row(258, 0x0140, 0x6490), [289]);
+}
+
 #[test]
 fn mouse_buttons_and_movement() {
     let mut machine = machine(&[FOREVER]);
@@ -1080,6 +1184,12 @@ fn picture_continues_at_the_end_of_the_line() {
     // Sprite 0 at pixel 448, 16 wide.
     set(&mut machine, &[(0x08e, 0x2c81), (0x090, 0x2cd1), (0x1a2, 0xfff)]);
     set(&mut machine, &[(0x140, 0x00e0), (0x142, 0), (0x144, 0xffff)]);
+    // Sprites need bitplanes, here from empty memory.
+    set(
+        &mut machine,
+        &[(0x100, 0x1200), (0x092, 0x38), (0x094, 0xd0), (0x0e0, 1)],
+    );
+    set(&mut machine, &[(DMACON, 0x8300)]);
     machine.run_frame();
     machine.run_frame();
     let frame = machine.hardware.frame();

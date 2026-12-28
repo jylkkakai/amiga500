@@ -27,12 +27,12 @@ const INSERT_DISK: u64 = 0x7c54_3a67_f17f_ac01;
 
 /// An AmigaDOS window with "Unknown command echo", and the same window moved
 /// down. Checked by eye.
-const TYPED: u64 = 0x522f_25ba_8fa0_aa29;
+const TYPED: u64 = 0x5739_3bdf_1166_1d09;
 const DRAGGED: u64 = 0x0843_7f57_e2c6_7791;
 
 /// The desktop of Workbench 1.3 (34.20), and the Clock program running on it.
 /// Checked by eye.
-const WORKBENCH: u64 = 0x6844_180e_ee75_7885;
+const WORKBENCH: u64 = 0xa993_28ab_4830_71e5;
 const CLOCK: u64 = 0xdd1c_6b81_f2fe_6519;
 
 /// 64-bit FNV-1a.
