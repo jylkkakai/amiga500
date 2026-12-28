@@ -1,7 +1,7 @@
 # amiga500
 
 An Amiga 500 emulator. Early development: it boots Kickstart 1.3 and
-AmigaDOS from ADF disks, with keyboard and mouse. There is no sound yet.
+Workbench 1.3 from ADF disks, with keyboard and mouse. There is no sound yet.
 
 ## Target machine
 
@@ -47,6 +47,9 @@ cargo run --release -- disks/workbench.adf
 You can also drop an ADF file on the window. Click to give the mouse to the
 Amiga, and press F12 to get it back. Changes to a disk are saved next to it as
 `workbench.changed.adf`; the original file is never written to.
+
+Keys work by position, as on a real Amiga. Each Workbench disk selects its own
+national layout, so some characters may be on other keys than you expect.
 
 `cargo run --release -- --help` lists the options.
 

@@ -96,7 +96,7 @@ independent list of all 65,536 opcodes.
 still has to be compared with a real Amiga or an established emulator. Speed on
 the development machine: about 9 times real time.
 
-### M3: Workbench (waiting for a Workbench disk)
+### M3: Workbench (waiting for a check with a real mouse)
 
 - [x] Floppy drive: motor, stepping, side select, disk change, index pulse
 - [x] ADF loading and MFM encoding
@@ -110,8 +110,9 @@ the mouse.
 
 **Result:** tested with disks made by our own tests, using the original software
 in Kickstart: `trackdisk.device` reads and writes sectors, and AmigaDOS starts,
-takes typed commands and lets its window be dragged. Workbench itself has not
-been tried yet. Sprite attachment and priorities were done early.
+takes typed commands and lets its window be dragged. Workbench 1.3 (34.20) and
+1.3.3 D (34.34) boot; with scripted input the first opens drawers, starts the
+Clock, runs Shell commands, and reads a saved file back after a restart. Sprite attachment and priorities were done early.
 
 ### M4: Games
 

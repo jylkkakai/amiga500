@@ -30,6 +30,11 @@ const INSERT_DISK: u64 = 0xa096_e7a2_6097_6491;
 const TYPED: u64 = 0x358b_e8f0_10eb_10a9;
 const DRAGGED: u64 = 0x28e4_20ad_af94_4b11;
 
+/// The desktop of Workbench 1.3 (34.20), and the Clock program running on it.
+/// Checked by eye.
+const WORKBENCH: u64 = 0x25c4_f2d6_6d3c_e385;
+const CLOCK: u64 = 0x38fd_7425_32d0_a099;
+
 /// 64-bit FNV-1a.
 fn hash(frame: &[u16]) -> u64 {
     frame
@@ -223,4 +228,40 @@ fn amigados_takes_keyboard_and_mouse() {
         DRAGGED,
         "the window has not moved as before"
     );
+}
+
+fn move_mouse(machine: &mut Machine, x: i32, y: i32) {
+    machine.hardware.move_mouse(x, y);
+    run_frames(machine, 25);
+}
+
+fn double_click(machine: &mut Machine) {
+    for _ in 0..2 {
+        machine.hardware.set_mouse_buttons(true, false);
+        run_frames(machine, 4);
+        machine.hardware.set_mouse_buttons(false, false);
+        run_frames(machine, 5);
+    }
+}
+
+/// Needs the original disk, version 34.20, as `disks/workbench13.adf`.
+#[test]
+fn workbench_starts_a_program() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../disks/workbench13.adf");
+    let Ok(adf) = std::fs::read(&path) else {
+        eprintln!("SKIPPED: no Workbench disk at {}", path.display());
+        return;
+    };
+    let Some(mut machine) = boot(Some(adf), 3400) else {
+        return;
+    };
+    assert_eq!(hash(machine.hardware.frame()), WORKBENCH, "the desktop has changed");
+    // The disk, then the Utilities drawer, then the clock.
+    move_mouse(&mut machine, 300, 60);
+    for (x, y, frames) in [(290, 40, 900), (-522, 68, 900), (190, 55, 1200)] {
+        move_mouse(&mut machine, x, y);
+        double_click(&mut machine);
+        run_frames(&mut machine, frames);
+    }
+    assert_eq!(hash(machine.hardware.frame()), CLOCK, "the clock has changed");
 }
