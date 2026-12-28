@@ -1,7 +1,7 @@
 # amiga500
 
-An Amiga 500 emulator. Early development: the 68000 CPU is complete, but
-there is no machine around it yet.
+An Amiga 500 emulator. Early development: it boots Kickstart 1.3 to the
+"insert disk" screen. There are no disks, sound or input yet.
 
 ## Target machine
 
@@ -35,6 +35,16 @@ cargo test
 ```
 
 Without the downloaded data the CPU suite is skipped.
+
+## Running
+
+Put your Kickstart 1.3 ROM at `roms/kick13.rom`, then:
+
+```sh
+cargo run --release
+```
+
+`cargo run --release -- --help` lists the options.
 
 See [docs/PLAN.md](docs/PLAN.md) for the detailed work plan.
 

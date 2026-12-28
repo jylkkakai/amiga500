@@ -20,6 +20,20 @@ The behaviour we chose is covered by `crates/amiga-core/tests/cpu.rs`.
 
 - Interrupt, trace and `STOP` timing follow the manuals. The suite does not
   cover them.
-- The interrupt acknowledge cycle takes a fixed four cycles. On an A500 it waits
-  for the slower E clock. This belongs to M2, when the CIAs exist.
 - Bus errors are not implemented. An A500 does not normally generate them.
+
+## Custom chips
+
+There is no independent test suite for these before M5. Our own tests follow the
+Hardware Reference Manual.
+
+- Not implemented until M3: disk DMA, sprites, mouse, keyboard. DF0 is always
+  empty.
+- Not implemented until M4: audio, HAM, extra half-brite, dual playfield,
+  collisions.
+- Simplified until M5: the exact pixel at which a register write takes effect,
+  start-up delays of the Blitter and Copper, the extra Blitter cycle in some fill
+  modes, and the delay from an interrupt request to the CPU.
+- The serial port accepts data and discards it at once.
+- Encoded Amiga Forever ROMs are rejected with a message.
+- There is no real-time clock.

@@ -1,0 +1,269 @@
+//! Everything on the bus except the CPU, and the clock that drives it.
+
+use crate::agnus::{Agnus, BeamEvent};
+use crate::blitter::Blitter;
+use crate::bus::{Bus, FunctionCode, Lanes};
+use crate::cia::Cia;
+use crate::copper::Copper;
+use crate::denise::{Denise, FRAME_HEIGHT, FRAME_WIDTH};
+use crate::drive::Drive;
+use crate::memory::{Memory, RomError};
+use crate::paula::{irq, Paula};
+
+/// Colour clocks per cycle of the E clock, which drives the CIAs.
+const E_CLOCK: u64 = 5;
+
+/// What an address selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Region {
+    Chip,
+    Slow,
+    Custom,
+    Cia,
+    Rom,
+    Nothing,
+}
+
+pub struct Hardware {
+    pub(crate) memory: Memory,
+    pub(crate) agnus: Agnus,
+    pub(crate) copper: Copper,
+    pub(crate) blitter: Blitter,
+    pub(crate) denise: Denise,
+    pub(crate) paula: Paula,
+    cia_a: Cia,
+    cia_b: Cia,
+    drive: Drive,
+    /// Colour clocks since power on.
+    clock: u64,
+    frame: Vec<u16>,
+    frames: u64,
+}
+
+impl Hardware {
+    pub(crate) fn new(rom: &[u8]) -> Result<Hardware, RomError> {
+        Ok(Hardware {
+            memory: Memory::new(rom)?,
+            agnus: Agnus::new(),
+            copper: Copper::new(),
+            blitter: Blitter::new(),
+            denise: Denise::new(),
+            paula: Paula::default(),
+            cia_a: Cia::new(),
+            cia_b: Cia::new(),
+            drive: Drive::new(),
+            clock: 0,
+            frame: vec![0; FRAME_WIDTH * FRAME_HEIGHT],
+            frames: 0,
+        })
+    }
+
+    /// The last complete picture, as 12-bit colours, `FRAME_WIDTH` per line.
+    pub fn frame(&self) -> &[u16] {
+        &self.frame
+    }
+
+    /// Number of complete pictures since power on.
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// Colour clocks since power on.
+    pub fn clock(&self) -> u64 {
+        self.clock
+    }
+
+    /// The power LED, which CIA-A turns on with a low level.
+    pub fn power_led(&self) -> bool {
+        self.cia_a.pins(0) & 2 == 0
+    }
+
+    /// Kickstart appears at address 0 until CIA-A turns the overlay off.
+    fn overlay(&self) -> bool {
+        self.cia_a.pins(0) & 1 != 0
+    }
+
+    fn region(&self, addr: u32) -> Region {
+        match addr >> 16 {
+            0x00..=0x1f if self.overlay() => Region::Rom,
+            0x00..=0x1f => Region::Chip,
+            0xa0..=0xbf => Region::Cia,
+            0xc0..=0xc7 => Region::Slow,
+            // The register block repeats where no expansion RAM answers.
+            0xc8..=0xd7 | 0xde..=0xdf => Region::Custom,
+            0xf8..=0xff => Region::Rom,
+            _ => Region::Nothing,
+        }
+    }
+
+    /// Reads memory without side effects or time passing, for debugging.
+    /// Registers read as zero.
+    pub fn peek(&self, addr: u32) -> u16 {
+        match self.region(addr & 0xff_ffff) {
+            Region::Chip => self.memory.chip(addr),
+            Region::Slow => self.memory.slow(addr),
+            Region::Rom => self.memory.rom(addr),
+            _ => 0,
+        }
+    }
+
+    /// Runs all chips for one colour clock and gives its bus slot to the first
+    /// that wants it. Returns whether the slot was left for the CPU.
+    fn tick(&mut self, cpu_waiting: bool) -> bool {
+        let taken = self.fixed_slot() || self.copper_slot() || self.blitter_slot(cpu_waiting);
+        self.denise.draw(self.agnus.v, self.agnus.h, self.agnus.in_window);
+        self.clock += 1;
+        if self.clock.is_multiple_of(E_CLOCK) {
+            self.cia_a.tick();
+            self.cia_b.tick();
+        }
+        match self.agnus.advance() {
+            BeamEvent::None => {}
+            BeamEvent::Line => self.start_line(),
+            BeamEvent::Frame => {
+                self.start_line();
+                self.start_frame();
+            }
+        }
+        if self.cia_a.irq() {
+            self.paula.intreq |= irq::PORTS;
+        }
+        if self.cia_b.irq() {
+            self.paula.intreq |= irq::EXTER;
+        }
+        !taken
+    }
+
+    /// DMA that has a fixed place in the line.
+    fn fixed_slot(&mut self) -> bool {
+        if let Some((plane, addr)) = self.agnus.bitplane_slot() {
+            let word = self.memory.chip(addr);
+            self.denise.write_plane(plane, word, self.agnus.h);
+            return true;
+        }
+        self.agnus.is_refresh()
+    }
+
+    fn start_line(&mut self) {
+        self.denise.start_line();
+        self.cia_b.tick_tod();
+    }
+
+    fn start_frame(&mut self) {
+        self.denise.take_frame(&mut self.frame);
+        self.frames += 1;
+        self.cia_a.tick_tod();
+        self.copper.jump(0);
+        self.paula.intreq |= irq::VERTB;
+    }
+
+    /// The first half of a bus cycle, then waiting until the data can move.
+    fn wait_for(&mut self, region: Region) {
+        self.tick(false);
+        match region {
+            // Slow RAM is on the same bus as the custom chips.
+            Region::Chip | Region::Slow | Region::Custom => while !self.tick(true) {},
+            Region::Cia => {
+                self.wait_for_e_clock();
+                self.tick(false);
+            }
+            Region::Rom | Region::Nothing => {
+                self.tick(false);
+            }
+        }
+    }
+
+    /// The CIAs answer in step with the E clock, so an access takes from 10 to
+    /// 18 CPU cycles.
+    fn wait_for_e_clock(&mut self) {
+        for _ in 0..3 {
+            self.tick(false);
+        }
+        while !self.clock.is_multiple_of(E_CLOCK) {
+            self.tick(false);
+        }
+    }
+
+    /// The CIAs are selected by address lines 12 and 13, and may be both.
+    fn read_cia(&mut self, addr: u32, lanes: Lanes) -> u16 {
+        let reg = (addr >> 8 & 15) as u8;
+        let mut word = 0xffff;
+        if addr & 0x1000 == 0 && lanes != Lanes::Upper {
+            self.cia_a.input[0] = 0xc3 | self.drive.status();
+            word = word & 0xff00 | self.cia_a.read(reg) as u16;
+        }
+        if addr & 0x2000 == 0 && lanes != Lanes::Lower {
+            word = word & 0xff | (self.cia_b.read(reg) as u16) << 8;
+        }
+        word
+    }
+
+    fn write_cia(&mut self, addr: u32, data: u16, lanes: Lanes) {
+        let reg = (addr >> 8 & 15) as u8;
+        if addr & 0x1000 == 0 && lanes != Lanes::Upper {
+            self.cia_a.write(reg, data as u8);
+        }
+        if addr & 0x2000 == 0 && lanes != Lanes::Lower {
+            self.cia_b.write(reg, (data >> 8) as u8);
+            self.drive.set_control(self.cia_b.pins(1));
+        }
+    }
+}
+
+impl Bus for Hardware {
+    fn read(&mut self, addr: u32, lanes: Lanes, _: FunctionCode) -> u16 {
+        let region = self.region(addr);
+        self.wait_for(region);
+        match region {
+            Region::Chip => self.memory.chip(addr),
+            Region::Slow => self.memory.slow(addr),
+            Region::Custom => self.read_custom(addr as u16 & 0x1fe),
+            Region::Cia => self.read_cia(addr, lanes),
+            Region::Rom => self.memory.rom(addr),
+            Region::Nothing => 0xffff,
+        }
+    }
+
+    fn write(&mut self, addr: u32, data: u16, lanes: Lanes, _: FunctionCode) {
+        let region = self.region(addr);
+        self.wait_for(region);
+        let word = match region {
+            Region::Chip => self.memory.chip_mut(addr),
+            Region::Slow => self.memory.slow_mut(addr),
+            // The chips ignore byte selection and see the byte twice.
+            Region::Custom => return self.write_custom(addr as u16 & 0x1fe, data),
+            Region::Cia => return self.write_cia(addr, data, lanes),
+            Region::Rom | Region::Nothing => return,
+        };
+        *word = match lanes {
+            Lanes::Word => data,
+            Lanes::Upper => *word & 0xff | data & 0xff00,
+            Lanes::Lower => *word & 0xff00 | data & 0xff,
+        };
+    }
+
+    fn idle(&mut self, cycles: u32) {
+        debug_assert!(cycles % 2 == 0, "the CPU always works in whole colour clocks");
+        for _ in 0..cycles / 2 {
+            self.tick(false);
+        }
+    }
+
+    fn interrupt_level(&mut self) -> u8 {
+        self.paula.level()
+    }
+
+    fn acknowledge_interrupt(&mut self, level: u8) -> u8 {
+        self.wait_for(Region::Cia);
+        24 + level
+    }
+
+    fn reset_devices(&mut self) {
+        self.cia_a.reset();
+        self.cia_b.reset();
+        self.drive.set_control(0xff);
+        self.agnus.dmacon = 0;
+        self.paula = Paula::default();
+        self.write_custom(0x100, 0);
+    }
+}

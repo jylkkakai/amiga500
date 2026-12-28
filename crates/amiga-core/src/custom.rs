@@ -1,0 +1,117 @@
+//! The custom chip registers at $DFF000.
+
+use crate::blitter::{A, B, C, D};
+use crate::paula::{irq, set_clear};
+use crate::Hardware;
+
+fn set_high(pointer: &mut u32, value: u16) {
+    *pointer = *pointer & 0xffff | (value as u32 & 0x7) << 16;
+}
+
+fn set_low(pointer: &mut u32, value: u16) {
+    *pointer = *pointer & !0xffff | value as u32 & 0xfffe;
+}
+
+/// Sets one half of a pointer that is spread over two registers.
+fn set_pointer(pointer: &mut u32, reg: u16, value: u16) {
+    if reg & 2 == 0 {
+        set_high(pointer, value);
+    } else {
+        set_low(pointer, value);
+    }
+}
+
+impl Hardware {
+    pub(crate) fn read_custom(&mut self, reg: u16) -> u16 {
+        match reg {
+            0x002 => self.agnus.dmacon | (self.blitter.busy as u16) << 14 | (self.blitter.zero as u16) << 13,
+            0x004 => self.agnus.vposr(),
+            0x006 => self.agnus.vhposr(),
+            // Disk data, mouse, joystick, collisions and paddles.
+            0x008..=0x00e | 0x012 | 0x014 | 0x01a => 0,
+            0x010 => self.paula.adkcon,
+            // The button lines are pulled up.
+            0x016 => 0x5500,
+            // The serial port is always ready to send.
+            0x018 => 0x3800,
+            0x01c => self.paula.intena,
+            0x01e => self.paula.intreq,
+            _ => 0xffff,
+        }
+    }
+
+    pub(crate) fn write_custom(&mut self, reg: u16, value: u16) {
+        match reg {
+            0x02a => {
+                self.agnus.long_frame = value & 0x8000 != 0;
+                self.agnus.set_v(self.agnus.v & 0xff | (value & 1) << 8);
+            }
+            0x02c => {
+                self.agnus.h = (value & 0xff).min(crate::agnus::LINE_CLOCKS - 1);
+                self.agnus.set_v(self.agnus.v & 0x100 | value >> 8);
+            }
+            0x02e => self.copper.danger = value & 2 != 0,
+            // Serial data leaves at once.
+            0x030 => self.paula.intreq |= irq::TBE,
+            0x040 => self.blitter.con0 = value,
+            0x042 => self.blitter.con1 = value,
+            0x044 => self.blitter.first_mask = value,
+            0x046 => self.blitter.last_mask = value,
+            0x048 | 0x04a => set_pointer(&mut self.blitter.pointers[C], reg - 0x048, value),
+            0x04c | 0x04e => set_pointer(&mut self.blitter.pointers[B], reg - 0x04c, value),
+            0x050 | 0x052 => set_pointer(&mut self.blitter.pointers[A], reg - 0x050, value),
+            0x054 | 0x056 => set_pointer(&mut self.blitter.pointers[D], reg - 0x054, value),
+            0x058 => self.blitter.start(value),
+            0x060 => self.blitter.modulos[C] = value as i16 & !1,
+            0x062 => self.blitter.modulos[B] = value as i16 & !1,
+            0x064 => self.blitter.modulos[A] = value as i16 & !1,
+            0x066 => self.blitter.modulos[D] = value as i16 & !1,
+            0x070 => self.blitter.data[C] = value,
+            0x072 => self.blitter.set_b(value),
+            0x074 => self.blitter.data[A] = value,
+            0x080..=0x086 => {
+                let list = (reg - 0x080) as usize / 4;
+                set_pointer(&mut self.copper.locations[list], reg - 0x080, value);
+            }
+            0x088 => self.copper.jump(0),
+            0x08a => self.copper.jump(1),
+            0x08e => {
+                self.agnus.diwstrt = value;
+                self.denise.diwstrt = value;
+                self.agnus.update_window();
+            }
+            0x090 => {
+                self.agnus.diwstop = value;
+                self.denise.diwstop = value;
+                self.agnus.update_window();
+            }
+            0x092 => self.agnus.ddfstrt = value,
+            0x094 => self.agnus.ddfstop = value,
+            0x096 => {
+                set_clear(&mut self.agnus.dmacon, value);
+                self.agnus.dmacon &= 0x07ff;
+            }
+            0x09a => set_clear(&mut self.paula.intena, value),
+            0x09c => set_clear(&mut self.paula.intreq, value),
+            0x09e => set_clear(&mut self.paula.adkcon, value),
+            0x0e0..=0x0f6 => {
+                let plane = (reg - 0x0e0) as usize / 4;
+                set_pointer(&mut self.agnus.bpl_pointers[plane], reg - 0x0e0, value);
+            }
+            0x100 => {
+                self.agnus.bplcon0 = value;
+                self.denise.bplcon0 = value;
+            }
+            0x102 => self.denise.bplcon1 = value,
+            0x104 => self.denise.bplcon2 = value,
+            0x108 => self.agnus.bpl_modulos[0] = value as i16 & !1,
+            0x10a => self.agnus.bpl_modulos[1] = value as i16 & !1,
+            0x110..=0x11a => {
+                self.denise.write_plane((reg - 0x110) as usize / 2, value, self.agnus.h);
+            }
+            0x180..=0x1be => self.denise.palette[(reg - 0x180) as usize / 2] = value & 0xfff,
+            // Disk, audio and sprites belong to later milestones.
+            _ => {}
+        }
+    }
+}

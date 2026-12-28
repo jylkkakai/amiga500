@@ -20,8 +20,9 @@ A Cargo workspace with two crates:
 | `amiga-core` | CPU, chipset, memory, floppy | No window, audio or file access. Deterministic: same input, same output |
 | `amiga-desktop` | Window, audio output, input, file loading | Thin layer over the core |
 
-Proposed libraries for the desktop crate: `winit` and `pixels` for video, `cpal`
-for audio. The core should need no dependencies.
+Libraries for the desktop crate: `winit` and `softbuffer` for the window, `png`
+for screenshots, and later `cpal` for audio. `softbuffer` is held at 0.4.6,
+because newer versions need `dlltool` on Windows with the GNU toolchain. The core should need no dependencies.
 
 ### Timing model
 
@@ -77,19 +78,23 @@ with any exception listed and explained.
 949 are explained in [KNOWN_ISSUES.md](KNOWN_ISSUES.md). The decoder matches an
 independent list of all 65,536 opcodes.
 
-### M2: Kickstart boot screen
+### M2: Kickstart boot screen (waiting for the manual check)
 
-- [ ] Memory map, Kickstart overlay, ROM loading
-- [ ] CIA-A and CIA-B: timers, time-of-day counters, ports, interrupts
-- [ ] Interrupt acknowledge synchronised to the E clock
-- [ ] Interrupt registers (`INTENA`, `INTREQ`) and CPU interrupt levels
-- [ ] Beam counters and vertical blank
-- [ ] Copper
-- [ ] Blitter: area copy, fill and line modes (Kickstart draws with it)
-- [ ] Bitplane DMA, low and high resolution, palette
-- [ ] Desktop window showing the picture
+- [x] Memory map, Kickstart overlay, ROM loading
+- [x] CIA-A and CIA-B: timers, time-of-day counters, ports, interrupts
+- [x] Interrupt acknowledge synchronised to the E clock
+- [x] Interrupt registers (`INTENA`, `INTREQ`) and CPU interrupt levels
+- [x] Beam counters and vertical blank
+- [x] Copper
+- [x] Blitter: area copy, fill and line modes (Kickstart draws with it)
+- [x] Bitplane DMA, low and high resolution, palette
+- [x] Desktop window showing the picture
 
 **Done when:** Kickstart 1.3 shows the "insert Workbench disk" screen.
+
+**Result:** the screen appears after about 230 frames and stays the same. It
+still has to be compared with a real Amiga or an established emulator. Speed on
+the development machine: about 9 times real time.
 
 ### M3: Workbench
 

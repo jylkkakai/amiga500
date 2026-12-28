@@ -1,0 +1,585 @@
+//! Tests that use several chips together, without Kickstart.
+
+use std::collections::BTreeSet;
+
+use amiga_core::{Bus, FunctionCode, Lanes, Machine, FRAME_WIDTH};
+
+const CUSTOM: u32 = 0xdf_f000;
+const DMACONR: u32 = 0x002;
+const INTREQR: u32 = 0x01e;
+const COP1LC: u32 = 0x080;
+const COPJMP1: u32 = 0x088;
+const DMACON: u32 = 0x096;
+const COLOR00: u32 = 0x180;
+
+/// `bra` to itself.
+const FOREVER: u16 = 0x60fe;
+
+/// A machine whose ROM holds only the given program. The overlay is off.
+fn machine(program: &[u16]) -> Machine {
+    let mut rom = vec![0u8; 256 * 1024];
+    let mut put = |addr: usize, words: &[u16]| {
+        for (i, word) in words.iter().enumerate() {
+            rom[addr + i * 2..addr + i * 2 + 2].copy_from_slice(&word.to_be_bytes());
+        }
+    };
+    put(0, &[0x0000, 0x8000, 0x00f8, 0x0100]);
+    put(0x100, program);
+    let mut machine = Machine::new(&rom).unwrap();
+    // The overlay line becomes an output with a low level.
+    write_byte(&mut machine, 0xbf_e201, 0x03);
+    write_byte(&mut machine, 0xbf_e001, 0x02);
+    machine
+}
+
+fn write(machine: &mut Machine, addr: u32, value: u16) {
+    machine
+        .hardware
+        .write(addr, value, Lanes::Word, FunctionCode::SupervisorData);
+}
+
+fn write_byte(machine: &mut Machine, addr: u32, value: u8) {
+    let lanes = if addr & 1 == 0 { Lanes::Upper } else { Lanes::Lower };
+    machine.hardware.write(
+        addr & !1,
+        u16::from_be_bytes([value, value]),
+        lanes,
+        FunctionCode::SupervisorData,
+    );
+}
+
+fn write_long(machine: &mut Machine, addr: u32, value: u32) {
+    write(machine, addr, (value >> 16) as u16);
+    write(machine, addr + 2, value as u16);
+}
+
+fn write_words(machine: &mut Machine, addr: u32, words: &[u16]) {
+    for (i, word) in words.iter().enumerate() {
+        write(machine, addr + i as u32 * 2, *word);
+    }
+}
+
+fn set(machine: &mut Machine, registers: &[(u32, u16)]) {
+    for &(register, value) in registers {
+        write(machine, CUSTOM + register, value);
+    }
+}
+
+fn read(machine: &mut Machine, addr: u32) -> u16 {
+    machine.hardware.read(addr, Lanes::Word, FunctionCode::SupervisorData)
+}
+
+/// Colour in the middle of each line of the last picture.
+fn line_colors(machine: &Machine) -> Vec<u16> {
+    machine
+        .hardware
+        .frame()
+        .chunks(FRAME_WIDTH)
+        .map(|line| line[FRAME_WIDTH / 2])
+        .collect()
+}
+
+fn wait_for_blitter(machine: &mut Machine) {
+    for _ in 0..200_000 {
+        if read(machine, CUSTOM + DMACONR) & 0x4000 == 0 {
+            return;
+        }
+    }
+    panic!("the Blitter never finished");
+}
+
+#[test]
+fn rejects_files_that_are_not_a_rom() {
+    assert!(Machine::new(&[0; 1000]).is_err());
+    assert!(Machine::new(b"AMIROMTYPE1").is_err());
+}
+
+#[test]
+fn overlay_shows_rom_until_it_is_turned_off() {
+    let mut machine = machine(&[FOREVER]);
+    write(&mut machine, 0, 0x1234);
+    assert_eq!(read(&mut machine, 0), 0x1234);
+    write_byte(&mut machine, 0xbf_e001, 0x03);
+    assert_eq!(read(&mut machine, 2), 0x8000);
+    machine.hardware.reset_devices();
+    assert_eq!(read(&mut machine, 2), 0x8000, "a reset turns the overlay on");
+}
+
+#[test]
+fn chip_ram_repeats_and_slow_ram_is_separate() {
+    let mut machine = machine(&[FOREVER]);
+    write(&mut machine, 0x1000, 0x1111);
+    write(&mut machine, 0xc0_1000, 0x2222);
+    assert_eq!(read(&mut machine, 0x08_1000), 0x1111);
+    assert_eq!(read(&mut machine, 0x1000), 0x1111);
+    assert_eq!(read(&mut machine, 0xc0_1000), 0x2222);
+}
+
+#[test]
+fn copper_changes_colors_on_the_right_lines() {
+    let mut machine = machine(&[FOREVER]);
+    let list = [
+        0x0180, 0x0000, // black
+        0x6401, 0xfffe, // wait for line 100
+        0x0180, 0x0f00, // red
+        0x9601, 0xfffe, // wait for line 150
+        0x0180, 0x000f, // blue
+        0xffdf, 0xfffe, // wait for the end of line 255
+        0x2001, 0xfffe, // wait for line 288
+        0x0180, 0x00f0, // green
+        0xffff, 0xfffe, // forever
+    ];
+    write_words(&mut machine, 0x2000, &list);
+    write_long(&mut machine, CUSTOM + COP1LC, 0x2000);
+    set(&mut machine, &[(COPJMP1, 0), (DMACON, 0x8280)]);
+    machine.run_frame();
+    machine.run_frame();
+    let colors = line_colors(&machine);
+    for (line, &color) in colors.iter().enumerate() {
+        let expected = match line {
+            0..=99 => 0x000,
+            100..=149 => 0xf00,
+            150..=287 => 0x00f,
+            _ => 0x0f0,
+        };
+        assert_eq!(color, expected, "line {line}");
+    }
+}
+
+#[test]
+fn copper_moves_are_eight_lores_pixels_apart() {
+    let mut machine = machine(&[FOREVER]);
+    let mut list = vec![0x6441, 0xfffe];
+    for i in 1..=8 {
+        list.extend([0x0180, i]);
+    }
+    list.extend([0x0180, 0, 0xffff, 0xfffe]);
+    write_words(&mut machine, 0x2000, &list);
+    write_long(&mut machine, CUSTOM + COP1LC, 0x2000);
+    set(&mut machine, &[(COPJMP1, 0), (DMACON, 0x8280)]);
+    machine.run_frame();
+    machine.run_frame();
+    let line = &machine.hardware.frame()[100 * FRAME_WIDTH..101 * FRAME_WIDTH];
+    for color in 1..=8 {
+        assert_eq!(
+            line.iter().filter(|&&c| c == color).count(),
+            16,
+            "colour {color}, in hires pixels"
+        );
+    }
+}
+
+#[test]
+fn copper_cannot_touch_protected_registers() {
+    for (danger, expected) in [(0, 0), (2, 1)] {
+        let mut machine = machine(&[FOREVER]);
+        // BLTDDAT is harmless, and the Copper stops if it may not write it.
+        write_words(&mut machine, 0x2000, &[0x0070, 0, 0x0180, 1, 0xffff, 0xfffe]);
+        write_long(&mut machine, CUSTOM + COP1LC, 0x2000);
+        set(&mut machine, &[(0x02e, danger), (COPJMP1, 0), (DMACON, 0x8280)]);
+        machine.run_frame();
+        machine.run_frame();
+        assert_eq!(line_colors(&machine)[200], expected);
+    }
+}
+
+#[test]
+fn copper_skips_only_past_the_position() {
+    let mut machine = machine(&[FOREVER]);
+    let list = [
+        0x6401, 0xfffe, // wait for line 100
+        0x3201, 0xffff, // skip if past line 50
+        0x0180, 0x0f00, // skipped
+        0xc801, 0xffff, // skip if past line 200
+        0x0180, 0x00f0, // not skipped
+        0x0180, 0x000f, //
+        0xffff, 0xfffe,
+    ];
+    write_words(&mut machine, 0x2000, &list);
+    write_long(&mut machine, CUSTOM + COP1LC, 0x2000);
+    set(&mut machine, &[(COPJMP1, 0), (DMACON, 0x8280)]);
+    machine.run_frame();
+    machine.run_frame();
+    let line = &machine.hardware.frame()[100 * FRAME_WIDTH..101 * FRAME_WIDTH];
+    assert!(!line.contains(&0xf00));
+    assert!(line.contains(&0x0f0));
+    assert!(line.contains(&0x00f));
+}
+
+#[test]
+fn copper_waits_for_the_blitter() {
+    let mut machine = machine(&[FOREVER]);
+    let list = [
+        0x0180, 0x0f00, //
+        0x3201, 0x7ffe, // wait for line 50 and the Blitter
+        0x0180, 0x000f, //
+        0xffff, 0xfffe,
+    ];
+    write_words(&mut machine, 0x2000, &list);
+    write_long(&mut machine, CUSTOM + COP1LC, 0x2000);
+    set(
+        &mut machine,
+        &[(COPJMP1, 0), (DMACON, 0x82c0), (0x040, 0x09f0), (0x042, 0)],
+    );
+    machine.run_frame();
+    // 256 rows of 64 words at two clocks each last about 145 lines. The blit
+    // writes zeros over zeros.
+    write_long(&mut machine, CUSTOM + 0x050, 0x4_0000);
+    write_long(&mut machine, CUSTOM + 0x054, 0x4_0000);
+    set(&mut machine, &[(0x058, 256 << 6)]);
+    machine.run_frame();
+    let first_blue = line_colors(&machine).iter().position(|&c| c == 0x00f).unwrap();
+    assert!((143..160).contains(&first_blue), "{first_blue}");
+    machine.run_frame();
+    let first_blue = line_colors(&machine).iter().position(|&c| c == 0x00f).unwrap();
+    assert_eq!(first_blue, 50, "no wait without a blit");
+}
+
+#[test]
+fn blitter_copies_a_rectangle() {
+    let mut machine = machine(&[FOREVER]);
+    let source: Vec<u16> = (0..40).map(|i| 0x1000 + i).collect();
+    write_words(&mut machine, 0x3000, &source);
+    set(
+        &mut machine,
+        &[
+            (DMACON, 0x8240),
+            (0x040, 0x09f0),
+            (0x042, 0),
+            (0x044, 0xffff),
+            (0x046, 0xffff),
+        ],
+    );
+    // Three of eight words, five rows, to a destination four words wide.
+    set(&mut machine, &[(0x064, 10), (0x066, 2)]);
+    write_long(&mut machine, CUSTOM + 0x050, 0x3002);
+    write_long(&mut machine, CUSTOM + 0x054, 0x4000);
+    set(&mut machine, &[(0x058, 5 << 6 | 3)]);
+    assert_eq!(read(&mut machine, CUSTOM + DMACONR) & 0x4000, 0x4000);
+    wait_for_blitter(&mut machine);
+    for row in 0..5 {
+        for column in 0..4 {
+            let expected = if column < 3 {
+                0x1000 + (row * 8 + column + 1) as u16
+            } else {
+                0
+            };
+            assert_eq!(machine.hardware.peek(0x4000 + row * 8 + column * 2), expected);
+        }
+    }
+    assert_eq!(read(&mut machine, CUSTOM + INTREQR) & 0x40, 0x40);
+    assert_eq!(
+        read(&mut machine, CUSTOM + DMACONR) & 0x2000,
+        0,
+        "the result was not all zero"
+    );
+}
+
+#[test]
+fn blitter_moves_overlapping_memory_in_descending_mode() {
+    let mut machine = machine(&[FOREVER]);
+    write_words(&mut machine, 0x3000, &[1, 2, 3, 4, 5, 6, 0, 0]);
+    set(
+        &mut machine,
+        &[
+            (DMACON, 0x8240),
+            (0x040, 0x09f0),
+            (0x042, 2),
+            (0x044, 0xffff),
+            (0x046, 0xffff),
+        ],
+    );
+    set(&mut machine, &[(0x064, 0), (0x066, 0)]);
+    write_long(&mut machine, CUSTOM + 0x050, 0x300a);
+    write_long(&mut machine, CUSTOM + 0x054, 0x300c);
+    set(&mut machine, &[(0x058, 1 << 6 | 6)]);
+    wait_for_blitter(&mut machine);
+    let words: Vec<u16> = (0..8).map(|i| machine.hardware.peek(0x3000 + i * 2)).collect();
+    assert_eq!(words, [1, 1, 2, 3, 4, 5, 6, 0]);
+}
+
+#[test]
+fn blitter_shifts_and_masks() {
+    let mut machine = machine(&[FOREVER]);
+    write_words(&mut machine, 0x3000, &[0xffff, 0xffff, 0xffff]);
+    set(
+        &mut machine,
+        &[
+            (DMACON, 0x8240),
+            (0x040, 0x49f0),
+            (0x042, 0),
+            (0x044, 0x0fff),
+            (0x046, 0xf000),
+        ],
+    );
+    set(&mut machine, &[(0x064, 0), (0x066, 0)]);
+    write_long(&mut machine, CUSTOM + 0x050, 0x3000);
+    write_long(&mut machine, CUSTOM + 0x054, 0x4000);
+    set(&mut machine, &[(0x058, 1 << 6 | 3)]);
+    wait_for_blitter(&mut machine);
+    let words: Vec<u16> = (0..3).map(|i| machine.hardware.peek(0x4000 + i * 2)).collect();
+    assert_eq!(words, [0x00ff, 0xffff, 0xff00]);
+}
+
+const BITMAP: u32 = 0x1_0000;
+const BYTES_PER_ROW: i32 = 40;
+
+/// Draws a line the way the hardware manual describes.
+fn draw_line(machine: &mut Machine, (x1, y1): (i32, i32), (x2, y2): (i32, i32)) {
+    let (dx, dy) = ((x2 - x1).abs(), (y2 - y1).abs());
+    let (long, short) = (dx.max(dy), dx.min(dy));
+    let octant = if dx > dy {
+        0x10 | if y2 < y1 { 0x08 } else { 0 } | if x2 < x1 { 0x04 } else { 0 }
+    } else {
+        (if x2 < x1 { 0x08 } else { 0 }) | if y2 < y1 { 0x04 } else { 0 }
+    };
+    let error = 4 * short - 2 * long;
+    let sign = if error < 0 { 0x40 } else { 0 };
+    let start = BITMAP + (y1 * BYTES_PER_ROW + x1 / 16 * 2) as u32;
+    set(
+        machine,
+        &[
+            (0x040, (x1 as u16 & 15) << 12 | 0x0bca),
+            (0x042, octant | sign | 1),
+            (0x044, 0xffff),
+            (0x046, 0xffff),
+            (0x060, BYTES_PER_ROW as u16),
+            (0x062, (4 * short) as u16),
+            (0x064, (4 * (short - long)) as u16),
+            (0x066, BYTES_PER_ROW as u16),
+            (0x072, 0xffff),
+            (0x074, 0x8000),
+            (0x052, error as u16),
+        ],
+    );
+    write_long(machine, CUSTOM + 0x048, start);
+    write_long(machine, CUSTOM + 0x054, start);
+    set(machine, &[(0x058, ((long + 1) as u16) << 6 | 2)]);
+    wait_for_blitter(machine);
+}
+
+#[test]
+fn blitter_draws_lines_in_every_direction() {
+    let center = (100, 60);
+    let ends = [
+        (150, 80),
+        (120, 110),
+        (80, 110),
+        (50, 80),
+        (50, 40),
+        (80, 10),
+        (120, 10),
+        (150, 40), // octants
+        (150, 60),
+        (50, 60),
+        (100, 110),
+        (100, 10), // straight
+        (140, 100),
+        (60, 100),
+        (60, 20),
+        (140, 20), // diagonal
+        (100, 60),
+        (101, 60), // short
+    ];
+    for end in ends {
+        let mut machine = machine(&[FOREVER]);
+        set(&mut machine, &[(DMACON, 0x8240)]);
+        draw_line(&mut machine, center, end);
+        let mut dots = BTreeSet::new();
+        for y in 0..128 {
+            for x in 0..BYTES_PER_ROW * 8 {
+                let word = machine.hardware.peek(BITMAP + (y * BYTES_PER_ROW + x / 16 * 2) as u32);
+                if word << (x & 15) & 0x8000 != 0 {
+                    dots.insert((x, y));
+                }
+            }
+        }
+        let (dx, dy) = (end.0 - center.0, end.1 - center.1);
+        let long = dx.abs().max(dy.abs());
+        assert_eq!(dots.len() as i32, long + 1, "line to {end:?}");
+        assert!(
+            dots.contains(&center) && dots.contains(&end),
+            "line to {end:?} misses an end"
+        );
+        for (x, y) in dots {
+            // Distance from the ideal line, along the minor axis.
+            let off = ((x - center.0) * dy - (y - center.1) * dx).abs();
+            assert!(2 * off <= long.max(1), "dot ({x}, {y}) is off the line to {end:?}");
+        }
+    }
+}
+
+/// Clocks the Blitter needs for a job with no other DMA except refresh.
+fn blit_clocks(con0: u16, size: u16) -> u64 {
+    let mut machine = machine(&[FOREVER]);
+    set(
+        &mut machine,
+        &[(DMACON, 0x8240), (0x040, con0), (0x042, 0), (0x058, size)],
+    );
+    let start = machine.hardware.clock();
+    while machine
+        .hardware
+        .read(CUSTOM + INTREQR, Lanes::Word, FunctionCode::SupervisorData)
+        & 0x40
+        == 0
+    {
+        // Rare polling, since each read takes a slot from the Blitter.
+        machine.hardware.idle(200);
+    }
+    machine.hardware.clock() - start
+}
+
+#[test]
+fn blitter_speed_depends_on_the_channels() {
+    // 64 rows of 32 words. Clocks per word from the hardware manual.
+    for (con0, per_word) in [(0x0100, 2), (0x09f0, 2), (0x0dfc, 3), (0x0fca, 4)] {
+        let clocks = blit_clocks(con0, 64 << 6 | 32) as f64;
+        let ideal = 2048.0 * per_word as f64;
+        let ratio = clocks / ideal;
+        // Refresh takes 4 of 227 slots, and polling adds up to 100.
+        assert!((1.0..1.08).contains(&ratio), "{con0:04x}: {ratio}");
+    }
+}
+
+/// Rounds of a loop in chip RAM within one frame.
+fn chip_ram_speed(bplcon0: u16, ddfstrt: u16, ddfstop: u16) -> u32 {
+    // jmp $2000
+    let mut machine = machine(&[0x4ef9, 0x0000, 0x2000]);
+    // loop: addq.l #1,d0 / bra loop
+    write_words(&mut machine, 0x2000, &[0x5280, 0x60fc]);
+    set(
+        &mut machine,
+        &[(DMACON, 0x8300), (0x100, bplcon0), (0x092, ddfstrt), (0x094, ddfstop)],
+    );
+    set(&mut machine, &[(0x08e, 0x2c81), (0x090, 0x2cc1)]);
+    machine.run_frame();
+    let before = machine.cpu.d[0];
+    machine.run_frame();
+    machine.cpu.d[0] - before
+}
+
+#[test]
+fn bitplane_dma_slows_the_cpu() {
+    let none = chip_ram_speed(0x0000, 0x38, 0xd0);
+    let four_lores = chip_ram_speed(0x4000, 0x38, 0xd0);
+    let six_lores = chip_ram_speed(0x6000, 0x38, 0xd0);
+    let four_hires = chip_ram_speed(0xc000, 0x3c, 0xd4);
+    // The loop takes 18 CPU cycles, one more access than a multiple of four.
+    assert!((7600..=7900).contains(&none), "{none}");
+    assert!(four_lores as f64 > none as f64 * 0.85, "{four_lores} of {none}");
+    assert!(six_lores < four_lores, "{six_lores} of {four_lores}");
+    // The CPU gets no slots while the picture is fetched: 160 of 227 slots on
+    // 256 of 313 lines.
+    let ratio = four_hires as f64 / none as f64;
+    assert!((0.38..0.48).contains(&ratio), "{ratio}");
+}
+
+/// Counts interrupts of a level in D0, and the main loop in D1.
+fn count_interrupts(vector: u32, setup: impl Fn(&mut Machine), acknowledge: &[u16], frames: u32) -> u32 {
+    // move.w #$2000,sr / loop: addq.l #1,d1 / bra loop
+    let mut machine = machine(&[0x46fc, 0x2000, 0x5281, 0x60fc]);
+    write_long(&mut machine, vector, 0x2000);
+    let mut handler = vec![0x5280]; // addq.l #1,d0
+    handler.extend(acknowledge);
+    handler.push(0x4e73); // rte
+    write_words(&mut machine, 0x2000, &handler);
+    setup(&mut machine);
+    for _ in 0..frames {
+        machine.run_frame();
+    }
+    assert!(machine.cpu.d[1] > 1000, "the main program must also run");
+    machine.cpu.d[0]
+}
+
+#[test]
+fn vertical_blank_interrupts_once_per_frame() {
+    // move.w #$20,$dff09c
+    let acknowledge = [0x33fc, 0x0020, 0x00df, 0xf09c];
+    let count = count_interrupts(0x6c, |m| set(m, &[(0x09a, 0xc020)]), &acknowledge, 11);
+    assert!((10..=11).contains(&count), "{count}");
+}
+
+#[test]
+fn cia_timer_interrupts_at_its_rate() {
+    // Timer A of CIA-A: every 7094 cycles of the E clock is 100 Hz.
+    let setup = |machine: &mut Machine| {
+        set(machine, &[(0x09a, 0xc008)]);
+        for (addr, value) in [
+            (0xbf_ed01, 0x81),
+            (0xbf_e401, 0xb5),
+            (0xbf_e501, 0x1b),
+            (0xbf_ee01, 0x01),
+        ] {
+            write_byte(machine, addr, value);
+        }
+    };
+    // tst.b $bfed01 / move.w #8,$dff09c
+    let acknowledge = [0x4a39, 0x00bf, 0xed01, 0x33fc, 0x0008, 0x00df, 0xf09c];
+    let count = count_interrupts(0x68, setup, &acknowledge, 50);
+    assert!((99..=101).contains(&count), "{count}");
+}
+
+#[test]
+fn cia_access_takes_10_to_18_cycles() {
+    let mut machine = machine(&[FOREVER]);
+    let mut seen = BTreeSet::new();
+    for i in 0..40 {
+        machine.hardware.idle(2 * (i % 7));
+        let start = machine.hardware.clock();
+        read(&mut machine, 0xbf_e000);
+        seen.insert((machine.hardware.clock() - start) * 2);
+    }
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), [10, 12, 14, 16, 18]);
+}
+
+#[test]
+fn bitplanes_appear_in_the_display_window() {
+    let mut machine = machine(&[FOREVER]);
+    for word in 0..20 * 256 {
+        write(&mut machine, BITMAP + word * 2, 0xffff);
+    }
+    let list = [0x00e0, (BITMAP >> 16) as u16, 0x00e2, BITMAP as u16, 0xffff, 0xfffe];
+    write_words(&mut machine, 0x2000, &list);
+    write_long(&mut machine, CUSTOM + COP1LC, 0x2000);
+    set(
+        &mut machine,
+        &[
+            (0x100, 0x1000),
+            (0x102, 0),
+            (0x108, 0),
+            (0x08e, 0x2c81),
+            (0x090, 0x2cc1),
+        ],
+    );
+    set(
+        &mut machine,
+        &[(0x092, 0x38), (0x094, 0xd0), (COLOR00, 0), (0x182, 0xfff)],
+    );
+    set(&mut machine, &[(COPJMP1, 0), (DMACON, 0x8380)]);
+    machine.run_frame();
+    machine.run_frame();
+    for (y, line) in machine.hardware.frame().chunks(FRAME_WIDTH).enumerate() {
+        let lit: Vec<usize> = (0..FRAME_WIDTH).filter(|&x| line[x] != 0).collect();
+        if (0x2c..0x12c).contains(&y) {
+            assert_eq!((lit.len(), lit[0]), (640, 0x81 * 2), "line {y}");
+        } else {
+            assert!(lit.is_empty(), "line {y}");
+        }
+    }
+}
+
+#[test]
+fn runs_are_identical() {
+    let run = || {
+        let mut machine = machine(&[0x46fc, 0x2000, 0x5281, 0x33c1, 0x00df, 0xf180, 0x60f6]);
+        for _ in 0..5 {
+            machine.run_frame();
+        }
+        (
+            machine.hardware.frame().to_vec(),
+            machine.hardware.clock(),
+            machine.trace_line(),
+        )
+    };
+    assert!(run() == run());
+}
