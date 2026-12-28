@@ -264,7 +264,7 @@ fn blitter_copies_a_rectangle() {
             } else {
                 0
             };
-            assert_eq!(machine.hardware.peek(0x4000 + row * 8 + column * 2), expected);
+            assert_eq!(read(&mut machine, 0x4000 + row * 8 + column * 2), expected);
         }
     }
     assert_eq!(read(&mut machine, CUSTOM + INTREQR) & 0x40, 0x40);
@@ -294,7 +294,7 @@ fn blitter_moves_overlapping_memory_in_descending_mode() {
     write_long(&mut machine, CUSTOM + 0x054, 0x300c);
     set(&mut machine, &[(0x058, 1 << 6 | 6)]);
     wait_for_blitter(&mut machine);
-    let words: Vec<u16> = (0..8).map(|i| machine.hardware.peek(0x3000 + i * 2)).collect();
+    let words: Vec<u16> = (0..8).map(|i| read(&mut machine, 0x3000 + i * 2)).collect();
     assert_eq!(words, [1, 1, 2, 3, 4, 5, 6, 0]);
 }
 
@@ -317,8 +317,42 @@ fn blitter_shifts_and_masks() {
     write_long(&mut machine, CUSTOM + 0x054, 0x4000);
     set(&mut machine, &[(0x058, 1 << 6 | 3)]);
     wait_for_blitter(&mut machine);
-    let words: Vec<u16> = (0..3).map(|i| machine.hardware.peek(0x4000 + i * 2)).collect();
+    let words: Vec<u16> = (0..3).map(|i| read(&mut machine, 0x4000 + i * 2)).collect();
     assert_eq!(words, [0x00ff, 0xffff, 0xff00]);
+}
+
+/// The Blitter reports its end before the last word is in memory, but a program
+/// that waits for it still finds the word there.
+#[test]
+fn last_word_is_there_when_the_blitter_is_done() {
+    for bplcon0 in [0, 0x6000] {
+        let mut machine = machine(&[FOREVER]);
+        write(&mut machine, 0x3000, 0x1234);
+        let display = [
+            (0x08e, 0x2c81),
+            (0x090, 0x2cc1),
+            (0x092, 0x38),
+            (0x094, 0xd0),
+            (0x100, bplcon0),
+        ];
+        set(&mut machine, &display);
+        machine.run_frame();
+        for i in 0..200 {
+            let registers = [
+                (DMACON, 0x8340),
+                (0x040, 0x09f0),
+                (0x042, 0),
+                (0x044, 0xffff),
+                (0x046, 0xffff),
+            ];
+            set(&mut machine, &registers);
+            write_long(&mut machine, CUSTOM + 0x050, 0x3000);
+            write_long(&mut machine, CUSTOM + 0x054, 0x4000 + i * 2);
+            set(&mut machine, &[(0x058, 1 << 6 | 1)]);
+            wait_for_blitter(&mut machine);
+            assert_eq!(read(&mut machine, 0x4000 + i * 2), 0x1234, "blit {i}");
+        }
+    }
 }
 
 const BITMAP: u32 = 0x1_0000;

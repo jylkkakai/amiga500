@@ -38,9 +38,9 @@ mistakes vAmiga has.
   side effects of the real chip.
 - HAM and interlace are only tested with our own pictures, not with a program.
 - Most vAmigaTS tests still differ from their reference; see the table in
-  `PLAN.md`. The main causes known so far are small differences in how the CPU
-  and the Blitter share the bus, and the exact pixel at which some display and
-  sprite registers take effect.
+  `PLAN.md`. Many Blitter timing tests would match if the CPU were one colour
+  clock later. The cause is not known. Other differences are in the exact pixel
+  at which some display and sprite registers take effect.
 - The serial port accepts data and discards it at once.
 - Encoded Amiga Forever ROMs are rejected with a message.
 - There is no real-time clock.

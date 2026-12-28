@@ -32,6 +32,8 @@ enum Slot {
     Write,
     /// The bus is free for others.
     Idle,
+    /// Occupies the bus without a transfer that matters.
+    Lost,
 }
 
 const RA: Slot = Slot::Read(A);
@@ -41,16 +43,16 @@ const WD: Slot = Slot::Write;
 const NO: Slot = Slot::Idle;
 
 /// Slots per word for each combination of channels, as bits A, B, C, D. The
-/// write is the result of the word before.
+/// write is the result of the word before, so the first one is a free slot.
 const SEQUENCES: [&[Slot]; 16] = [
     &[NO, NO],
-    &[WD, NO],
-    &[RC, NO],
-    &[RC, WD, NO],
-    &[RB, NO, NO],
-    &[RB, WD, NO],
-    &[RB, RC, NO],
-    &[RB, RC, WD, NO],
+    &[NO, WD],
+    &[NO, RC],
+    &[NO, RC, WD],
+    &[NO, RB, NO],
+    &[NO, RB, WD],
+    &[NO, RB, RC],
+    &[NO, RB, RC, WD],
     &[RA, NO],
     &[RA, WD],
     &[RA, RC],
@@ -60,17 +62,14 @@ const SEQUENCES: [&[Slot]; 16] = [
     &[RA, RB, RC],
     &[RA, RB, RC, WD],
 ];
-/// Fill mode needs another cycle for these: D, BD, AD and ABD.
-const FILL_SEQUENCES: [&[Slot]; 4] = [&[WD, NO, NO], &[RB, NO, WD, NO], &[RA, NO, WD], &[RA, RB, NO, WD]];
+const FILL_SEQUENCES: [&[Slot]; 4] = [&[NO, WD, NO], &[NO, RB, WD, NO], &[RA, WD, NO], &[RA, RB, WD, NO]];
 const LINE_SEQUENCE: &[Slot] = &[NO, RC, NO, WD];
-const LINE_SEQUENCE_WITH_B: &[Slot] = &[NO, RB, NO, RC, NO, WD];
+const LINE_SEQUENCE_WITH_B: &[Slot] = &[NO, RB, NO, RC, Slot::Lost, WD];
 /// Passes after the last dot.
 const LINE_FINAL_SEQUENCE: &[Slot] = &[NO, NO];
-/// Slots that pass before the Blitter starts, not counting the one with the write
-/// to BLTSIZE. The last of them has to be free.
-const START_SLOTS: u8 = 2;
-/// Writes the last word.
-const FINAL_SEQUENCE: &[Slot] = &[NO, WD];
+/// Slots between a write to BLTSIZE and the first word. The last of them has to
+/// be free.
+const START_SLOTS: u8 = 3;
 
 #[derive(Clone)]
 pub(crate) struct Blitter {
@@ -82,6 +81,7 @@ pub(crate) struct Blitter {
     pub pointers: [u32; 4],
     pub modulos: [i16; 4],
     pub data: [u16; 3],
+    /// What programs and the Copper see.
     pub busy: bool,
     pub zero: bool,
 
@@ -91,8 +91,14 @@ pub(crate) struct Blitter {
     row: u16,
     slot: usize,
     /// Slots to go before the first word.
-    pub delay: u8,
+    delay: u8,
+    /// The Copper started this blit, not the CPU.
+    by_copper: bool,
+    /// There are slots left, although `busy` may have ended.
+    working: bool,
     finishing: bool,
+    /// A slot has been free since the last word.
+    free_seen: bool,
     /// Previous words of A and B, for the shifters.
     previous: [u16; 2],
     b_shifted: u16,
@@ -150,6 +156,9 @@ impl Blitter {
             row: 0,
             slot: 0,
             delay: 0,
+            by_copper: false,
+            working: false,
+            free_seen: false,
             finishing: false,
             previous: [0; 2],
             b_shifted: 0,
@@ -177,7 +186,9 @@ impl Blitter {
         self.width = if size & 63 == 0 { 64 } else { size & 63 };
         (self.column, self.row, self.slot) = (0, 0, 0);
         self.delay = START_SLOTS;
+        self.by_copper = false;
         self.finishing = false;
+        self.free_seen = false;
         self.previous[A] = 0;
         if self.con0 & USE_B != 0 {
             self.previous[B] = 0;
@@ -187,6 +198,7 @@ impl Blitter {
         self.dot_drawn = false;
         self.zero = true;
         self.busy = true;
+        self.working = true;
     }
 
     fn sequence(&self) -> &'static [Slot] {
@@ -196,7 +208,6 @@ impl Blitter {
             (true, true) => LINE_FINAL_SEQUENCE,
             (true, false) if self.con0 & USE_B != 0 => LINE_SEQUENCE_WITH_B,
             (true, false) => LINE_SEQUENCE,
-            (false, true) => FINAL_SEQUENCE,
             _ if fill && self.con0 & (USE_C | USE_D) == USE_D => FILL_SEQUENCES[(self.con0 >> 10 & 3) as usize],
             _ => SEQUENCES[(self.con0 >> 8 & 0xf) as usize],
         }
@@ -310,24 +321,46 @@ impl Blitter {
 }
 
 impl Hardware {
-    /// Runs the Blitter in a slot nobody else has taken. Returns whether it
-    /// used the bus.
+    /// The write to BLTSIZE came from the Copper, whose slot still counts.
+    pub(crate) fn started_by_copper(&mut self) {
+        self.blitter.delay += 1;
+        self.blitter.by_copper = true;
+    }
+
+    /// Runs the Blitter for one slot. Returns whether it took the bus.
     pub(crate) fn blitter_slot(&mut self, taken: bool, cpu_waiting: bool) -> bool {
-        if !self.blitter.busy || !self.agnus.dma_enabled(dma::BLITTER) {
+        if !self.blitter.working {
             return false;
         }
+        let enabled = self.agnus.dma_enabled(dma::BLITTER);
         if self.blitter.delay > 0 {
-            if !taken || self.blitter.delay > 1 {
+            if self.blitter.delay > 1 || enabled && !taken {
                 self.blitter.delay -= 1;
             }
             return false;
         }
-        let slot = self.blitter.sequence()[self.blitter.slot];
-        // The Blitter is done even if its last write has to wait.
+        if !enabled {
+            return false;
+        }
+        let line = self.blitter.con1 & LINE != 0;
+        if self.blitter.finishing && !line {
+            return self.last_write(taken);
+        }
+        // The last slot of a line passes in any case.
         if taken && !(self.blitter.finishing && self.blitter.slot == 1) {
             return false;
         }
-        if slot == Slot::Idle {
+        let slot = self.blitter.sequence()[self.blitter.slot];
+        let free = match slot {
+            Slot::Idle => true,
+            Slot::Write => self.blitter.pending.is_none(),
+            Slot::Read(C) => self.blitter.con0 & USE_C == 0,
+            _ => false,
+        };
+        if free {
+            if self.blitter.finishing && !self.blitter.by_copper {
+                self.end_busy();
+            }
             self.blitter.cpu_waits = 0;
             self.finish_slot();
             return false;
@@ -344,15 +377,36 @@ impl Hardware {
         }
         match slot {
             Slot::Read(channel) => self.blitter_read(channel),
-            Slot::Write => {
-                if let Some((addr, value)) = self.blitter.pending.take() {
-                    *self.memory.chip_mut(addr) = value;
-                }
-            }
-            Slot::Idle => {}
+            Slot::Write => self.write_pending(),
+            Slot::Idle | Slot::Lost => {}
         }
         self.finish_slot();
         true
+    }
+
+    /// After the last word, its result takes the first free slot from the second
+    /// one on. The Blitter is done at the first free slot of all, or one later if
+    /// the Copper started it. It does not wait for the write.
+    fn last_write(&mut self, taken: bool) -> bool {
+        let first = self.blitter.slot == 0;
+        let done = self.blitter.free_seen;
+        let writes = !first && !taken && self.blitter.pending.is_some();
+        if writes || done {
+            self.write_pending();
+        }
+        self.blitter.slot = 1;
+        self.blitter.free_seen |= !taken;
+        if done || self.blitter.free_seen && !self.blitter.by_copper {
+            self.end_busy();
+        }
+        self.blitter.working = !done;
+        writes
+    }
+
+    fn write_pending(&mut self) {
+        if let Some((addr, value)) = self.blitter.pending.take() {
+            *self.memory.chip_mut(addr) = value;
+        }
     }
 
     fn blitter_read(&mut self, channel: usize) {
@@ -380,7 +434,8 @@ impl Hardware {
         }
         blitter.slot = 0;
         if blitter.finishing {
-            self.blitter_done();
+            blitter.working = false;
+            self.end_busy();
         } else if line {
             blitter.row += 1;
             blitter.finishing = blitter.row == blitter.height;
@@ -392,9 +447,10 @@ impl Hardware {
         }
     }
 
-    fn blitter_done(&mut self) {
-        self.blitter.busy = false;
-        self.paula.intreq |= crate::paula::irq::BLIT;
+    fn end_busy(&mut self) {
+        if std::mem::take(&mut self.blitter.busy) {
+            self.paula.intreq |= crate::paula::irq::BLIT;
+        }
     }
 }
 

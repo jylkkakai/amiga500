@@ -176,8 +176,7 @@ impl Hardware {
             } else if !skipped {
                 self.write_custom(reg, second);
                 if reg == 0x058 {
-                    // The Blitter still sees this slot.
-                    self.blitter.delay += 2;
+                    self.started_by_copper();
                 }
                 if let State::Jump { slots } = &mut self.copper.state {
                     *slots = OWN_JUMP_SLOTS;

@@ -157,7 +157,9 @@ that match their reference images exactly.
 Run them with `scripts/fetch-vamigats.sh` (2.8 GB) and
 `cargo run --release --example vamigats -- --list`. The option `--ecs` adds tests
 that only have a reference made with the later ECS chips. Those are counted
-separately.
+separately. Of the 250 Blitter tests, which are all of that kind, 70 match (8
+before M5, 48 after the first round of work). Most of the others differ only in
+rows $20 to $30, where the test program synchronises itself with the beam.
 
 ### Later ideas
 
