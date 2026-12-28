@@ -1,8 +1,7 @@
 # amiga500
 
 An Amiga 500 emulator. Early development: it boots Kickstart 1.3 and
-Workbench 1.3 from ADF disks, with sound, keyboard, mouse and joystick. Some
-graphics modes are still missing.
+Workbench 1.3 from ADF disks, with sound, keyboard, mouse and joystick.
 
 ## Target machine
 

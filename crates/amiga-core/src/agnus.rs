@@ -51,6 +51,8 @@ pub(crate) struct Agnus {
     pub h: u16,
     /// Set during a frame of 313 lines, clear during one of 312.
     pub long_frame: bool,
+    /// The same for the frame before.
+    pub last_frame_long: bool,
     pub dmacon: u16,
     pub bplcon0: u16,
     pub bpl_pointers: [u32; 6],
@@ -71,6 +73,7 @@ impl Agnus {
             v: 0,
             h: 0,
             long_frame: true,
+            last_frame_long: true,
             dmacon: 0,
             bplcon0: 0,
             bpl_pointers: [0; 6],
@@ -136,6 +139,7 @@ impl Agnus {
             return BeamEvent::Line;
         }
         self.v = 0;
+        self.last_frame_long = self.long_frame;
         if self.bplcon0 & INTERLACE != 0 {
             self.long_frame = !self.long_frame;
         }
@@ -144,8 +148,13 @@ impl Agnus {
         BeamEvent::Frame
     }
 
+    /// Seven planes in low resolution fetch only four. Denise shows six, two of
+    /// them from whatever is in their data registers.
     fn planes(&self) -> u8 {
-        (self.bplcon0 >> 12 & 7).min(6) as u8
+        match self.bplcon0 >> 12 & 7 {
+            7 => 4,
+            planes => planes as u8,
+        }
     }
 
     /// Runs the bitplane sequencer for this slot. Returns the plane (from 0)

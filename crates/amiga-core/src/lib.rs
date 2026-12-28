@@ -25,7 +25,7 @@ mod sprites;
 pub use audio::AUDIO_RATE;
 pub use bus::{Bus, FunctionCode, Lanes};
 pub use cpu::Cpu;
-pub use denise::{FRAME_HEIGHT, FRAME_WIDTH};
+pub use denise::{FRAME_HEIGHT, FRAME_START, FRAME_WIDTH};
 pub use disk::{Disk, DiskError, ADF_SIZE};
 pub use hardware::Hardware;
 pub use input::Joystick;

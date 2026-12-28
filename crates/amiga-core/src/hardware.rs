@@ -90,6 +90,13 @@ impl Hardware {
         &self.frame
     }
 
+    /// Whether the last picture had 313 lines rather than 312. If this changes
+    /// with every picture, the display is interlaced: long pictures have the
+    /// upper line of each pair, short ones the lower.
+    pub fn frame_is_long(&self) -> bool {
+        self.agnus.last_frame_long
+    }
+
     /// The sound of the last complete picture, left and right from -1 to 1, with
     /// `AUDIO_RATE` samples per second.
     pub fn sound(&self) -> &[[f32; 2]] {

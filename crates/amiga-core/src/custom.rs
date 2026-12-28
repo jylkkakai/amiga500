@@ -30,8 +30,9 @@ impl Hardware {
             0x006 => self.agnus.vhposr(),
             0x00a => self.mouse.joydat(),
             0x00c => self.joystick.joydat(),
-            // Disk data, collisions and paddles.
-            0x008 | 0x00e | 0x012 | 0x014 => 0,
+            0x00e => self.denise.take_collisions(),
+            // Disk data and paddles.
+            0x008 | 0x012 | 0x014 => 0,
             0x010 => self.paula.adkcon,
             // The button lines are pulled up. The right mouse button is bit 10.
             0x016 => 0x5500 & !((self.mouse.right as u16) << 10),
@@ -99,6 +100,7 @@ impl Hardware {
                 self.agnus.dmacon &= 0x07ff;
                 self.update_audio_dma();
             }
+            0x098 => self.denise.clxcon = value,
             0x09a => set_clear(&mut self.paula.intena, value),
             0x09c => set_clear(&mut self.paula.intreq, value),
             0x09e => self.write_adkcon(value),

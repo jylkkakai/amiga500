@@ -1,6 +1,7 @@
 //! Desktop front end: `amiga-desktop --rom kick13.rom disk.adf`.
 
 mod disk_file;
+mod emulator;
 mod keys;
 mod picture;
 mod sound;
@@ -11,7 +12,8 @@ use std::process::ExitCode;
 
 use amiga_core::Machine;
 use disk_file::DiskFile;
-use sound::Sound;
+use emulator::Emulator;
+use picture::Picture;
 
 const USAGE: &str = "\
 usage: amiga-desktop [options] [disk.adf]
@@ -83,11 +85,6 @@ fn parse_options() -> Result<Option<Options>, String> {
     Ok(Some(options))
 }
 
-/// The emulator is still useful without sound.
-fn open_sound() -> Option<Sound> {
-    Sound::new().map_err(|error| eprintln!("no sound: {error}")).ok()
-}
-
 fn run() -> Result<(), String> {
     let Some(options) = parse_options()? else {
         println!("{USAGE}");
@@ -101,17 +98,21 @@ fn run() -> Result<(), String> {
         drive.insert_set(&mut machine, path)?;
     }
     let Some(path) = options.screenshot else {
-        let sound = if options.sound { open_sound() } else { None };
-        return window::run(machine, drive, sound, options.mouse_speed).map_err(|error| error.to_string());
+        let emulator = Emulator::start(machine, drive, options.sound);
+        return window::run(emulator, options.mouse_speed).map_err(|error| error.to_string());
     };
 
     let start = std::time::Instant::now();
+    let mut picture = Picture::new();
     for _ in 0..options.frames {
         machine.run_frame();
+        picture.update(&machine.hardware);
     }
     let speed = options.frames as f64 / picture::FRAMES_PER_SECOND / start.elapsed().as_secs_f64();
     println!("{} frames at {speed:.1} times real speed", options.frames);
-    picture::save(machine.hardware.frame(), &path).map_err(|error| format!("{}: {error}", path.display()))
+    picture
+        .save(&path)
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn main() -> ExitCode {

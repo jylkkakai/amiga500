@@ -32,8 +32,9 @@ Hardware Reference Manual.
 - Caps Lock acts like a normal key, not a latching one as on the Amiga.
 - Audio: a new volume or word is heard at once, without the counters of the real
   volume control. A silent channel gives level 0 rather than its last value.
-- Not implemented until later in M4: HAM, extra half-brite, dual playfield,
-  collisions.
+- Playfield priorities above 4 in BPLCON2, which are not allowed, do not have the
+  side effects of the real chip.
+- HAM and interlace are only tested with our own pictures, not with a program.
 - Simplified until M5: the exact pixel at which a register write takes effect,
   start-up delays of the Blitter and Copper, the extra Blitter cycle in some fill
   modes, and the delay from an interrupt request to the CPU.

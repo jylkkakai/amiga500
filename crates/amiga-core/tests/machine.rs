@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use amiga_core::{Bus, Disk, FunctionCode, Joystick, Lanes, Machine, ADF_SIZE, AUDIO_RATE, FRAME_WIDTH};
+use amiga_core::{Bus, Disk, FunctionCode, Joystick, Lanes, Machine, ADF_SIZE, AUDIO_RATE, FRAME_START, FRAME_WIDTH};
 
 const CUSTOM: u32 = 0xdf_f000;
 const DMACONR: u32 = 0x002;
@@ -561,7 +561,7 @@ fn bitplanes_appear_in_the_display_window() {
     for (y, line) in machine.hardware.frame().chunks(FRAME_WIDTH).enumerate() {
         let lit: Vec<usize> = (0..FRAME_WIDTH).filter(|&x| line[x] != 0).collect();
         if (0x2c..0x12c).contains(&y) {
-            assert_eq!((lit.len(), lit[0]), (640, 0x81 * 2), "line {y}");
+            assert_eq!((lit.len(), lit[0]), (640, 0x81 * 2 - FRAME_START), "line {y}");
         } else {
             assert!(lit.is_empty(), "line {y}");
         }
@@ -676,7 +676,7 @@ fn sprite_picture(second: Option<[u16; 2]>, bplcon2: u16, plane: u16) -> Vec<u16
     machine.run_frame();
     machine.run_frame();
     let frame = machine.hardware.frame();
-    let left = (0x81 + 40) * 2;
+    let left = (0x81 + 40) * 2 - FRAME_START;
     assert!(
         frame[(44 + 62) * FRAME_WIDTH + left..][..8].iter().all(|&c| c < 16),
         "two lines high"
@@ -920,4 +920,174 @@ fn drive_is_empty_while_disks_are_changed() {
         machine.run_frame();
     }
     assert!(machine.hardware.disk().is_none(), "ejecting also cancels the change");
+}
+
+/// Shows six planes on every line, each with one 16-bit pattern all over.
+/// Returns eight low resolution pixels from the left edge of the window, plus
+/// the CLXDAT register. Colour n of the palette is `palette(n)`.
+fn planes(
+    patterns: [u16; 6],
+    palette: impl Fn(u16) -> u16,
+    registers: &[(u32, u16)],
+    sprites: &[(u32, u16)],
+) -> (Vec<u16>, u16) {
+    let mut machine = machine(&[FOREVER]);
+    let mut list = Vec::new();
+    for (plane, pattern) in patterns.into_iter().enumerate() {
+        let address = 0x4000 + plane as u32 * 0x100;
+        write_words(&mut machine, address, &[pattern; 40]);
+        list.extend([0x00e0 + plane as u16 * 4, 0, 0x00e2 + plane as u16 * 4, address as u16]);
+    }
+    list.extend([0xffff, 0xfffe]);
+    write_words(&mut machine, 0x2000, &list);
+    write_long(&mut machine, CUSTOM + COP1LC, 0x2000);
+    for color in 0..32 {
+        set(&mut machine, &[(COLOR00 + color * 2, palette(color as u16))]);
+    }
+    // Every line shows the same words again.
+    set(&mut machine, &[(0x108, -40i16 as u16), (0x10a, -40i16 as u16)]);
+    set(
+        &mut machine,
+        &[(0x08e, 0x2c81), (0x090, 0x2cc1), (0x092, 0x38), (0x094, 0xd0)],
+    );
+    set(&mut machine, registers);
+    set(&mut machine, &[(COPJMP1, 0), (DMACON, 0x8380)]);
+    set(&mut machine, sprites);
+    machine.run_frame();
+    machine.run_frame();
+    read(&mut machine, CUSTOM + 0x00e);
+    machine.run_frame();
+    machine.run_frame();
+    let start = 100 * FRAME_WIDTH + 0x81 * 2 - FRAME_START;
+    let line = &machine.hardware.frame()[start..];
+    let pixels = (0..8).map(|x| line[x * 2]).collect();
+    (pixels, read(&mut machine, CUSTOM + 0x00e))
+}
+
+#[test]
+fn extra_half_brite_halves_the_colors() {
+    // Pixels: 1, 1 at half brightness, 3 at half brightness, 0 at half.
+    let patterns = [0xe000, 0x2000, 0, 0, 0, 0x7000];
+    let (pixels, _) = planes(
+        patterns,
+        |n| [0x222, 0xf84, 0, 0x135][n as usize & 3],
+        &[(0x100, 0x6000)],
+        &[],
+    );
+    assert_eq!(pixels[..4], [0xf84, 0x742, 0x012, 0x111]);
+}
+
+#[test]
+fn hold_and_modify() {
+    // Planes 6 and 5 say what the four other planes are for:
+    // 00 colour 5, 01 blue = 9, 10 red = 12, 11 green = 3, 01 blue = 0.
+    let values = [0b00_0101, 0b01_1001, 0b10_1100, 0b11_0011, 0b01_0000, 0, 0, 0];
+    let patterns = std::array::from_fn(|plane| {
+        values
+            .iter()
+            .enumerate()
+            .map(|(x, value)| (value >> plane & 1) << (15 - x))
+            .sum()
+    });
+    let palette = |n| if n == 5 { 0x678 } else { 0x111 * n };
+    let (pixels, _) = planes(patterns, palette, &[(0x100, 0x6800)], &[]);
+    assert_eq!(pixels[..6], [0x678, 0x679, 0xc79, 0xc39, 0xc30, 0]);
+}
+
+#[test]
+fn two_playfields() {
+    // The first playfield (planes 1, 3, 5) has colours 5, 5, 0, 0 and the
+    // second (planes 2, 4, 6) 0, 3, 3, 0.
+    let patterns = [0xc000, 0x6000, 0, 0x6000, 0xc000, 0];
+    let show = |bplcon2| planes(patterns, |n| n, &[(0x100, 0x6400), (0x104, bplcon2)], &[]).0[..4].to_vec();
+    assert_eq!(show(0), [5, 5, 11, 0]);
+    assert_eq!(show(0x40), [5, 11, 11, 0], "the second in front");
+}
+
+/// Sprites that the CPU puts on every line: 0 in the first four pixels, and 2
+/// in the third and fourth.
+const TWO_SPRITES: [(u32, u16); 6] = [
+    (0x140, 0x0040),
+    (0x142, 0x0000),
+    (0x144, 0xf000),
+    (0x150, 0x0041),
+    (0x152, 0x0000),
+    (0x154, 0xc000),
+];
+
+#[test]
+fn collisions() {
+    // Playfield 1 in pixels 4 to 7, playfield 2 in pixels 6 and 7.
+    let run = |clxcon, plane1, plane2| {
+        let patterns = [plane1, plane2, 0, 0, 0, 0];
+        planes(patterns, |n| n, &[(0x100, 0x2000), (0x098, clxcon)], &TWO_SPRITES).1
+    };
+    const BOTH: u16 = 0x00c3;
+    assert_eq!(run(BOTH, 0x0f00, 0x0300), 0x8001 | 0x200, "playfields, and the sprites");
+    assert_eq!(
+        run(BOTH, 0x0f0f, 0x3000),
+        0x8000 | 0x200 | 0x20 | 0x40,
+        "sprites on playfield 2"
+    );
+    assert_eq!(
+        run(BOTH, 0x8000, 0x0100),
+        0x8000 | 0x200 | 0x02,
+        "sprite 0 on playfield 1"
+    );
+    // Planes that are not enabled count as a hit.
+    assert_eq!(run(0, 0, 0), 0x8000 | 0x200 | 0x66 | 1);
+}
+
+/// The window ends beyond the last count of the line, so the picture goes on
+/// where the counter has started again. The Settlers has its frame there.
+#[test]
+fn picture_continues_at_the_end_of_the_line() {
+    let mut machine = machine(&[FOREVER]);
+    // Sprite 0 at pixel 448, 16 wide.
+    set(&mut machine, &[(0x08e, 0x2c81), (0x090, 0x2cd1), (0x1a2, 0xfff)]);
+    set(&mut machine, &[(0x140, 0x00e0), (0x142, 0), (0x144, 0xffff)]);
+    machine.run_frame();
+    machine.run_frame();
+    let frame = machine.hardware.frame();
+    for y in [44, 100, 299] {
+        let line = &frame[y * FRAME_WIDTH..][..FRAME_WIDTH];
+        let lit: Vec<usize> = (0..FRAME_WIDTH).filter(|&x| line[x] != 0).collect();
+        assert_eq!((lit.len(), lit[0]), (32, 449 * 2 - FRAME_START), "line {y}");
+    }
+}
+
+/// The Copper reads two words for nothing after a jump, so the new
+/// list starts later.
+#[test]
+fn copper_jump_takes_two_extra_cycles() {
+    let mut machine = machine(&[FOREVER]);
+    write_words(&mut machine, 0x2000, &[0x0084, 0, 0x0086, 0x2100]);
+    write_words(&mut machine, 0x2008, &[0x6441, 0xfffe, 0x0180, 0x0f00]);
+    write_words(&mut machine, 0x2010, &[0x008a, 0]);
+    write_words(&mut machine, 0x2100, &[0x0180, 0x00f0, 0xffff, 0xfffe]);
+    write_long(&mut machine, CUSTOM + COP1LC, 0x2000);
+    set(&mut machine, &[(COPJMP1, 0), (DMACON, 0x8280)]);
+    machine.run_frame();
+    machine.run_frame();
+    let line = &machine.hardware.frame()[100 * FRAME_WIDTH..][..FRAME_WIDTH];
+    let red = line.iter().filter(|&&color| color == 0xf00).count();
+    // Jump (2 cycles), dummy reads (2) and move (2), of two slots each.
+    assert_eq!(red, 6 * 2 * 4);
+}
+
+#[test]
+fn interlace_alternates_long_and_short_frames() {
+    let mut machine = machine(&[FOREVER]);
+    let mut next = || {
+        machine.run_frame();
+        machine.hardware.frame_is_long()
+    };
+    assert!(next() && next());
+    set(&mut machine, &[(0x100, 0x0204)]);
+    let mut next = || {
+        machine.run_frame();
+        machine.hardware.frame_is_long()
+    };
+    let frames = [next(), next(), next(), next()];
+    assert_eq!(frames, [true, false, true, false]);
 }

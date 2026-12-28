@@ -23,17 +23,17 @@ fn boot(disk: Option<Vec<u8>>, frames: u32) -> Option<Machine> {
 
 /// The "insert Workbench disk" picture. It looks right, but has not yet been
 /// compared with a real Amiga or another emulator.
-const INSERT_DISK: u64 = 0xa096_e7a2_6097_6491;
+const INSERT_DISK: u64 = 0x7c54_3a67_f17f_ac01;
 
 /// An AmigaDOS window with "Unknown command echo", and the same window moved
 /// down. Checked by eye.
-const TYPED: u64 = 0x358b_e8f0_10eb_10a9;
-const DRAGGED: u64 = 0x28e4_20ad_af94_4b11;
+const TYPED: u64 = 0x522f_25ba_8fa0_aa29;
+const DRAGGED: u64 = 0x0843_7f57_e2c6_7791;
 
 /// The desktop of Workbench 1.3 (34.20), and the Clock program running on it.
 /// Checked by eye.
-const WORKBENCH: u64 = 0x25c4_f2d6_6d3c_e385;
-const CLOCK: u64 = 0x38fd_7425_32d0_a099;
+const WORKBENCH: u64 = 0x6844_180e_ee75_7885;
+const CLOCK: u64 = 0xdd1c_6b81_f2fe_6519;
 
 /// 64-bit FNV-1a.
 fn hash(frame: &[u16]) -> u64 {

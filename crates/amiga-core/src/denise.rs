@@ -7,6 +7,29 @@ use crate::agnus::{HIRES, LINE_CLOCKS};
 pub const FRAME_WIDTH: usize = LINE_CLOCKS as usize * 4;
 pub const FRAME_HEIGHT: usize = 313;
 
+/// Colour clock where a line of the frame starts: where a monitor moves back to
+/// the left. The beam counter starts again a little earlier, while the end of
+/// the line before is still being shown.
+const LINE_START: u16 = 18;
+/// Horizontal position, in high resolution pixels, of the first pixel of each
+/// line of the frame.
+pub const FRAME_START: usize = LINE_START as usize * 4;
+
+const HAM: u16 = 0x0800;
+const DUAL_PLAYFIELD: u16 = 0x0400;
+/// Planes 1, 3 and 5, which are the first playfield if there are two.
+const ODD_PLANES: usize = 0b01_0101;
+const EVEN_PLANES: usize = 0b10_1010;
+
+/// What sprites have to show at a pixel.
+#[derive(Clone, Copy, Default)]
+struct SpritePixel {
+    /// Colour number and pair of the front sprite.
+    front: Option<(usize, u16)>,
+    /// Pairs with a sprite here, for collisions.
+    pairs: u16,
+}
+
 #[derive(Clone, Copy, Default)]
 struct Sprite {
     /// Horizontal position in low resolution pixels.
@@ -35,7 +58,16 @@ pub(crate) struct Denise {
     latched: [u16; 6],
     ready: [bool; 2],
     shifters: [u16; 6],
+    /// Between the left and right edge of the display window. This stays set if
+    /// the right edge is beyond the end of the line.
     in_window: bool,
+    /// The line is in the display window, now and at the end of the line before.
+    in_vertical_window: bool,
+    line_before_in_window: bool,
+    /// The last colour, which hold-and-modify mode changes.
+    held: u16,
+    pub clxcon: u16,
+    collisions: u16,
     sprites: [Sprite; 8],
     /// False if no sprite can appear on this line, which is most of the time.
     sprites_busy: bool,
@@ -58,6 +90,11 @@ impl Denise {
             ready: [false; 2],
             shifters: [0; 6],
             in_window: false,
+            in_vertical_window: false,
+            line_before_in_window: false,
+            held: 0,
+            clxcon: 0,
+            collisions: 0,
             sprites: Default::default(),
             sprites_busy: false,
             canvas: vec![0; FRAME_WIDTH * FRAME_HEIGHT],
@@ -91,13 +128,17 @@ impl Denise {
         }
     }
 
-    /// Moves the sprites on by one low resolution pixel. Returns the colour
-    /// number of the front sprite and its pair, unless all are transparent.
-    fn next_sprite_pixel(&mut self, x: u16) -> Option<(usize, u16)> {
+    /// CLXDAT. Reading it clears it.
+    pub fn take_collisions(&mut self) -> u16 {
+        std::mem::take(&mut self.collisions) | 0x8000
+    }
+
+    /// Moves the sprites on by one low resolution pixel.
+    fn next_sprite_pixel(&mut self, x: u16) -> SpritePixel {
+        let mut pixel = SpritePixel::default();
         if !self.sprites_busy {
-            return None;
+            return pixel;
         }
-        let mut front = None;
         for pair in (0..4).rev() {
             let [even, odd] = [0, 1].map(|n| {
                 let sprite = &mut self.sprites[pair * 2 + n];
@@ -109,6 +150,9 @@ impl Denise {
                 }
                 bits[0] | bits[1] << 1
             });
+            if even != 0 || odd != 0 && self.clxcon >> (12 + pair) & 1 != 0 {
+                pixel.pairs |= 1 << pair;
+            }
             let color = if self.sprites[pair * 2 + 1].attached {
                 match odd << 2 | even {
                     0 => continue,
@@ -120,15 +164,82 @@ impl Denise {
                     (0, value) | (value, _) => 16 + pair * 4 + value,
                 }
             };
-            front = Some((color, pair as u16));
+            pixel.front = Some((color, pair as u16));
         }
-        front
+        pixel
+    }
+
+    /// Notes which of the playfields and sprite pairs overlap here.
+    fn detect_collisions(&mut self, bits: usize, pairs: u16) {
+        // The playfields collide almost always, and only the first time counts.
+        if pairs == 0 && self.collisions & 1 != 0 {
+            return;
+        }
+        let enabled = (self.clxcon >> 6 & 0x3f) as usize;
+        let differs = (bits ^ self.clxcon as usize) & enabled;
+        let odd = differs & ODD_PLANES == 0;
+        let even = differs & EVEN_PLANES == 0;
+        self.collisions |= (odd && even) as u16;
+        if pairs == 0 {
+            return;
+        }
+        if odd {
+            self.collisions |= pairs << 1;
+        }
+        if even {
+            self.collisions |= pairs << 5;
+        }
+        for (bit, both) in [0b0011, 0b0101, 0b1001, 0b0110, 0b1010, 0b1100].into_iter().enumerate() {
+            if pairs & both == both {
+                self.collisions |= 0x200 << bit;
+            }
+        }
+    }
+
+    /// Colour of a pixel in the display window.
+    fn color(&mut self, bits: usize, sprite: Option<(usize, u16)>) -> u16 {
+        if sprite.is_none() && bits < 32 && self.bplcon0 & (HAM | DUAL_PLAYFIELD) == 0 {
+            return self.palette[bits];
+        }
+        // Sprite pairs below these numbers are in front of the playfields.
+        let priority = [self.bplcon2 & 7, self.bplcon2 >> 3 & 7];
+        let (number, playfield) = if self.bplcon0 & DUAL_PLAYFIELD != 0 {
+            let first = bits & 1 | bits >> 1 & 2 | bits >> 2 & 4;
+            let second = bits >> 1 & 1 | bits >> 2 & 2 | bits >> 3 & 4;
+            let second_in_front = self.bplcon2 & 0x40 != 0;
+            if second != 0 && (first == 0 || second_in_front) {
+                (8 + second, 1)
+            } else {
+                (first, 0)
+            }
+        } else {
+            (bits, 1)
+        };
+        let color = if self.bplcon0 & (HAM | DUAL_PLAYFIELD | HIRES) == HAM {
+            let value = (number & 15) as u16;
+            self.held = match number >> 4 {
+                0 => self.palette[number],
+                1 => self.held & 0xff0 | value,
+                2 => self.held & 0x0ff | value << 8,
+                _ => self.held & 0xf0f | value << 4,
+            };
+            self.held
+        } else if number >= 32 {
+            // Extra half-brite.
+            self.palette[number - 32] >> 1 & 0x777
+        } else {
+            self.palette[number]
+        };
+        match sprite {
+            Some((sprite, pair)) if bits == 0 || pair < priority[playfield] => self.palette[sprite],
+            _ => color,
+        }
     }
 
     pub fn start_line(&mut self) {
         self.staged = None;
         self.ready = [false; 2];
-        self.in_window = false;
+        self.line_before_in_window = self.in_vertical_window;
         self.sprites_busy = self
             .sprites
             .iter()
@@ -140,11 +251,27 @@ impl Denise {
         frame.copy_from_slice(&self.canvas);
     }
 
+    /// Place in the frame of the first pixel of a colour clock. The first few
+    /// belong to the end of the line above.
+    fn place(v: u16, h: u16) -> Option<usize> {
+        (v as usize * LINE_CLOCKS as usize + h as usize)
+            .checked_sub(LINE_START as usize)
+            .map(|clocks| clocks * 4)
+    }
+
     /// Draws the four high resolution pixels of one colour clock.
     pub fn draw(&mut self, v: u16, h: u16, vertical_window: bool) {
+        self.in_vertical_window = vertical_window;
+        let in_line = if h < LINE_START {
+            self.line_before_in_window
+        } else {
+            vertical_window
+        };
         let hires = self.bplcon0 & HIRES != 0;
         let planes = (self.bplcon0 >> 12 & 7).min(6) as usize;
-        let start = v as usize * FRAME_WIDTH + h as usize * 4;
+        let empty = !self.sprites_busy && self.staged.is_none() && !self.ready[0] && !self.ready[1];
+        let empty = empty && self.shifters == [0; 6];
+        let mut colors = [self.palette[0]; 4];
         for i in 0..2 {
             let x = h * 2 + i;
             if x == self.diwstrt & 0xff {
@@ -153,25 +280,36 @@ impl Denise {
             if x == self.diwstop & 0xff | 0x100 {
                 self.in_window = false;
             }
-            self.load_shifters(x, hires);
-            let offset = start + i as usize * 2;
-            let first = self.next_index(planes);
-            let second = if hires { self.next_index(planes) } else { first };
-            let visible = self.in_window && vertical_window;
-            // Pairs below this number are in front of the picture.
-            let front_pairs = self.bplcon2 >> 3 & 7;
-            let sprite = self.next_sprite_pixel(x);
-            for (n, index) in [first, second].into_iter().enumerate() {
-                let color = match sprite {
-                    _ if !visible => 0,
-                    Some((color, pair)) if index == 0 || pair < front_pairs => color,
-                    _ => index,
-                };
-                self.canvas[offset + n] = self.palette[color];
+            let visible = self.in_window && in_line;
+            if empty {
+                self.held = self.palette[0];
+                if visible {
+                    self.detect_collisions(0, 0);
+                }
+                continue;
             }
+            self.load_shifters(x, hires);
+            let first = self.next_bits(planes);
+            let second = if hires { self.next_bits(planes) } else { first };
+            let sprite = self.next_sprite_pixel(x);
+            if !visible {
+                self.held = self.palette[0];
+                continue;
+            }
+            let pair = &mut colors[i as usize * 2..][..2];
+            self.detect_collisions(first, sprite.pairs);
+            pair.fill(self.color(first, sprite.front));
+            if hires {
+                self.detect_collisions(second, sprite.pairs);
+                pair[1] = self.color(second, sprite.front);
+            }
+        }
+        if let Some(place) = Self::place(v, h) {
+            self.canvas[place..place + 4].copy_from_slice(&colors);
         }
     }
 
+    #[inline]
     fn load_shifters(&mut self, x: u16, hires: bool) {
         if let Some((words, from)) = self.staged {
             if x >= from {
@@ -179,6 +317,9 @@ impl Denise {
                 self.ready = [true; 2];
                 self.staged = None;
             }
+        }
+        if !self.ready[0] && !self.ready[1] {
+            return;
         }
         // New words start at a multiple of a word plus the scroll distance.
         let mask = if hires { 7 } else { 15 };
@@ -193,16 +334,17 @@ impl Denise {
         }
     }
 
-    /// Shifts out one pixel and returns its colour number.
-    fn next_index(&mut self, planes: usize) -> usize {
+    /// Shifts out one pixel and returns its bits, plane 1 first.
+    fn next_bits(&mut self, planes: usize) -> usize {
+        if self.shifters == [0; 6] {
+            return 0;
+        }
         let mut index = 0;
         for (plane, shifter) in self.shifters.iter_mut().enumerate() {
-            if plane < planes {
-                index |= (*shifter >> 15 & 1) << plane;
-            }
+            index |= (*shifter >> 15) << plane;
             *shifter <<= 1;
         }
-        index as usize & 31
+        index as usize & ((1 << planes) - 1)
     }
 }
 
@@ -221,9 +363,10 @@ mod tests {
             if let Some((_, word)) = words.iter().find(|(slot, _)| *slot == h) {
                 denise.write_plane(0, *word, h);
             }
-            denise.draw(0, h, true);
+            denise.draw(1, h, true);
         }
-        denise.canvas[..FRAME_WIDTH].to_vec()
+        // From the start of the line counter.
+        denise.canvas[FRAME_WIDTH - FRAME_START..][..FRAME_WIDTH].to_vec()
     }
 
     fn lit(pixels: &[u16]) -> Vec<usize> {

@@ -1,0 +1,169 @@
+//! Runs the machine at the right speed, on a thread of its own. Windows can
+//! block for a moment, and the sound must not wait for them.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use amiga_core::{Joystick, Machine};
+
+use crate::disk_file::DiskFile;
+use crate::picture::{Picture, FRAMES_PER_SECOND};
+use crate::sound::Sound;
+
+/// After a longer pause than this, the lost time is not caught up.
+const MAX_DELAY: Duration = Duration::from_millis(100);
+
+/// What the user does.
+pub enum Command {
+    Key(u8, bool),
+    MouseMove(i32, i32),
+    MouseButtons([bool; 2]),
+    Joystick(Joystick),
+    Insert(PathBuf),
+    NextDisk,
+    Eject,
+}
+
+/// What the window shows.
+pub struct Screen {
+    pub picture: Picture,
+    pub frames: u64,
+    /// The disk in the drive, or a problem.
+    pub status: String,
+}
+
+pub struct Emulator {
+    pub screen: Arc<Mutex<Screen>>,
+    /// Dropping this ends the thread.
+    commands: Sender<Command>,
+    thread: JoinHandle<Result<(), String>>,
+}
+
+impl Emulator {
+    pub fn start(machine: Machine, drive: DiskFile, sound: bool) -> Emulator {
+        let screen = Arc::new(Mutex::new(Screen {
+            picture: Picture::new(),
+            frames: 0,
+            status: drive.status(),
+        }));
+        let (commands, received) = mpsc::channel();
+        let shared = screen.clone();
+        let thread = thread::spawn(move || {
+            let worker = Worker {
+                machine,
+                drive,
+                // A sound stream has to stay on the thread that opened it.
+                sound: if sound { open_sound() } else { None },
+                screen: shared,
+            };
+            worker.run(received)
+        });
+        Emulator {
+            screen,
+            commands,
+            thread,
+        }
+    }
+
+    pub fn send(&self, command: Command) {
+        // If the thread has ended, the window notices by itself.
+        let _ = self.commands.send(command);
+    }
+
+    pub fn has_ended(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    /// Stops and saves the disk.
+    pub fn stop(self) -> Result<(), String> {
+        drop(self.commands);
+        self.thread
+            .join()
+            .unwrap_or_else(|_| Err("the emulator has crashed".into()))
+    }
+}
+
+/// The emulator is still useful without sound.
+fn open_sound() -> Option<Sound> {
+    Sound::new().map_err(|error| eprintln!("no sound: {error}")).ok()
+}
+
+struct Worker {
+    machine: Machine,
+    drive: DiskFile,
+    sound: Option<Sound>,
+    screen: Arc<Mutex<Screen>>,
+}
+
+impl Worker {
+    fn run(mut self, commands: Receiver<Command>) -> Result<(), String> {
+        let mut next_frame = Instant::now();
+        loop {
+            match commands.recv_timeout(next_frame.saturating_duration_since(Instant::now())) {
+                Ok(command) => {
+                    self.execute(command);
+                    continue;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            next_frame = next_frame.max(Instant::now() - MAX_DELAY) + Duration::from_secs_f64(1.0 / FRAMES_PER_SECOND);
+            self.run_frame();
+        }
+        if let Some(gaps) = self.sound.map(|sound| sound.gaps()).filter(|&gaps| gaps > 0) {
+            eprintln!("the sound ran out {gaps} times");
+        }
+        self.drive.save(&mut self.machine)
+    }
+
+    fn run_frame(&mut self) {
+        self.machine.run_frame();
+        if let Some(sound) = &mut self.sound {
+            sound.play(self.machine.hardware.sound());
+        }
+        if !self.machine.hardware.drive_led() {
+            if let Err(message) = self.drive.save(&mut self.machine) {
+                self.report(Err(message));
+            }
+        }
+        let mut screen = self.screen.lock().unwrap();
+        screen.picture.update(&self.machine.hardware);
+        screen.frames += 1;
+    }
+
+    fn execute(&mut self, command: Command) {
+        let hardware = &mut self.machine.hardware;
+        match command {
+            Command::Key(key, down) => self.machine.key(key, down),
+            Command::MouseMove(x, y) => hardware.move_mouse(x, y),
+            Command::MouseButtons([left, right]) => hardware.set_mouse_buttons(left, right),
+            Command::Joystick(joystick) => hardware.set_joystick(joystick),
+            Command::Insert(path) => {
+                let result = self.drive.insert_set(&mut self.machine, &path);
+                self.report(result);
+            }
+            Command::NextDisk => {
+                let result = self.drive.next_disk(&mut self.machine);
+                self.report(result);
+            }
+            Command::Eject => {
+                let result = self.drive.eject(&mut self.machine);
+                self.report(result);
+            }
+        }
+    }
+
+    /// Shows the disk, or a problem that is no reason to stop.
+    fn report(&self, result: Result<(), String>) {
+        self.screen.lock().unwrap().status = match result {
+            Ok(()) => self.drive.status(),
+            Err(message) => {
+                eprintln!("error: {message}");
+                message
+            }
+        };
+    }
+}

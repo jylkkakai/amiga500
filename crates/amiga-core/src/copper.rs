@@ -6,6 +6,9 @@ use crate::Hardware;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
+    /// After a jump, two words are read and thrown away.
+    Jump,
+    Jumped,
     /// About to read the first word of an instruction.
     Fetch,
     /// About to read the second word.
@@ -42,7 +45,7 @@ impl Copper {
     /// Restarts from list 0 or 1.
     pub fn jump(&mut self, list: usize) {
         self.pc = self.locations[list];
-        self.state = State::Fetch;
+        self.state = State::Jump;
         self.skip_next = false;
     }
 
@@ -69,6 +72,14 @@ impl Hardware {
         }
         match self.copper.state {
             State::Stopped => false,
+            State::Jump => {
+                self.copper.state = State::Jumped;
+                true
+            }
+            State::Jumped => {
+                self.copper.state = State::Fetch;
+                true
+            }
             State::Fetch => {
                 self.copper.ir[0] = self.copper_read();
                 self.copper.state = State::Operand;

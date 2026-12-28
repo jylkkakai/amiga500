@@ -65,14 +65,16 @@ impl DiskFile {
         }
     }
 
-    pub fn name(&self) -> Option<String> {
-        Some(self.path.as_ref()?.file_name()?.to_string_lossy().into_owned())
-    }
-
-    /// Position in the set, from 1, and the number of disks.
-    pub fn number(&self) -> Option<(usize, usize)> {
-        let index = self.set.iter().position(|disk| Some(disk) == self.path.as_ref())?;
-        (self.set.len() > 1).then_some((index + 1, self.set.len()))
+    /// The name of the disk, and its place in the set.
+    pub fn status(&self) -> String {
+        let Some(name) = self.path.as_ref().and_then(|path| path.file_name()) else {
+            return "no disk".into();
+        };
+        let name = name.to_string_lossy();
+        match self.set.iter().position(|disk| Some(disk) == self.path.as_ref()) {
+            Some(index) if self.set.len() > 1 => format!("{name} ({} of {})", index + 1, self.set.len()),
+            _ => name.into_owned(),
+        }
     }
 
     /// Inserts a disk, in its changed form if there is one.
