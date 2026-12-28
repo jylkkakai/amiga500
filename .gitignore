@@ -1,0 +1,12 @@
+# Build output
+/target/
+
+# Copyrighted material: never commit ROMs or disk images
+/roms/
+/disks/
+*.rom
+*.adf
+*.adz
+*.dms
+*.ipf
+*.hdf
