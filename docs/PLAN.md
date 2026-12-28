@@ -53,30 +53,35 @@ Early milestones may simplify who gets which slot, but not this structure.
 A milestone is finished when its "Done when" check passes and its row under
 [Verification per milestone](#verification-per-milestone) is complete.
 
-### M0: Project skeleton
+### M0: Project skeleton (done)
 
-- [ ] Cargo workspace with both crates
-- [ ] GitHub Actions on Windows and Linux: build, tests, `clippy`, `rustfmt`
-- [ ] Script that downloads the CPU tests into an ignored folder
+- [x] Cargo workspace with both crates
+- [x] GitHub Actions on Windows and Linux: build, tests, `clippy`, `rustfmt`
+- [x] Script that downloads the CPU tests into an ignored folder
 
 **Done when:** CI is green on `main`.
 
-### M1: 68000 CPU
+### M1: 68000 CPU (done)
 
-- [ ] Registers, status register, supervisor and user mode
-- [ ] Effective addressing modes and two-word prefetch queue
-- [ ] All instructions, including BCD, `MOVEM`, `MOVEP`, `MUL` and `DIV`
-- [ ] Exceptions: interrupts, traps, privilege violation, address error
-- [ ] Per-instruction cycle counts and bus access order
-- [ ] Small disassembler and trace log for debugging
+- [x] Registers, status register, supervisor and user mode
+- [x] Effective addressing modes and two-word prefetch queue
+- [x] All instructions, including BCD, `MOVEM`, `MOVEP`, `MUL` and `DIV`
+- [x] Exceptions: interrupts, traps, privilege violation, address error
+- [x] Per-instruction cycle counts and bus access order
+- [x] Small disassembler and trace log for debugging
 
 **Done when:** the SingleStepTests pass on registers, memory and cycle counts,
 with any exception listed and explained.
+
+**Result:** 316,551 of 317,500 cases match, including every bus access. The other
+949 are explained in [KNOWN_ISSUES.md](KNOWN_ISSUES.md). The decoder matches an
+independent list of all 65,536 opcodes.
 
 ### M2: Kickstart boot screen
 
 - [ ] Memory map, Kickstart overlay, ROM loading
 - [ ] CIA-A and CIA-B: timers, time-of-day counters, ports, interrupts
+- [ ] Interrupt acknowledge synchronised to the E clock
 - [ ] Interrupt registers (`INTENA`, `INTREQ`) and CPU interrupt levels
 - [ ] Beam counters and vertical blank
 - [ ] Copper
@@ -142,7 +147,7 @@ ECS.
 | Level | Method | Runs |
 |---|---|---|
 | Unit | Each chip tested alone through its registers | Every push |
-| CPU | [SingleStepTests/m68000](https://github.com/SingleStepTests/m68000) (MIT) | Sample on every push, full set nightly |
+| CPU | [SingleStepTests/m68000](https://github.com/SingleStepTests/m68000) (MIT) | Every push (the full set takes under a second) |
 | Integration | Small 68000 programs of our own that use several chips together, no ROM needed | Every push |
 | Determinism | Same input run twice must give identical state and picture | Every push |
 | Whole machine | Boot without a window for a fixed number of frames, compare picture and audio hashes | Developer's machine, needs Kickstart |

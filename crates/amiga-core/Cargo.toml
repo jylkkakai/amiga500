@@ -1,0 +1,7 @@
+[package]
+name = "amiga-core"
+description = "Amiga 500 emulation core, independent of any window, audio or file access"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true

@@ -1,6 +1,9 @@
 # Build output
 /target/
 
+# Downloaded test suites (see scripts/)
+/testdata/
+
 # Copyrighted material: never commit ROMs or disk images
 /roms/
 /disks/
