@@ -19,6 +19,7 @@ time. The original file is never written to.
 
   --rom FILE          Kickstart ROM (default: roms/kick13.rom)
   --write-protect     do not let the Amiga write to the disk
+  --mouse-speed N     higher is faster (default: 0.8)
   --screenshot FILE   do not open a window; save the picture as PNG instead
   --frames N          how many frames to run before the screenshot (default: 300)
   --help              show this text
@@ -34,6 +35,7 @@ struct Options {
     rom: PathBuf,
     disk: Option<PathBuf>,
     write_protect: bool,
+    mouse_speed: f64,
     screenshot: Option<PathBuf>,
     frames: u32,
 }
@@ -44,6 +46,7 @@ fn parse_options() -> Result<Option<Options>, String> {
         rom: "roms/kick13.rom".into(),
         disk: None,
         write_protect: false,
+        mouse_speed: 0.8,
         screenshot: None,
         frames: 300,
     };
@@ -53,6 +56,11 @@ fn parse_options() -> Result<Option<Options>, String> {
         match arg.as_str() {
             "--rom" => options.rom = value()?.into(),
             "--write-protect" => options.write_protect = true,
+            "--mouse-speed" => {
+                let text = value()?;
+                let speed = text.parse().ok().filter(|speed| (0.05..=20.0).contains(speed));
+                options.mouse_speed = speed.ok_or(format!("the mouse speed must be from 0.05 to 20, not {text}"))?;
+            }
             "--screenshot" => options.screenshot = Some(value()?.into()),
             "--frames" => {
                 let text = value()?;
@@ -80,7 +88,7 @@ fn run() -> Result<(), String> {
         drive.insert(&mut machine, path)?;
     }
     let Some(path) = options.screenshot else {
-        return window::run(machine, drive).map_err(|error| error.to_string());
+        return window::run(machine, drive, options.mouse_speed).map_err(|error| error.to_string());
     };
 
     let start = std::time::Instant::now();

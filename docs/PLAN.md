@@ -78,7 +78,7 @@ with any exception listed and explained.
 949 are explained in [KNOWN_ISSUES.md](KNOWN_ISSUES.md). The decoder matches an
 independent list of all 65,536 opcodes.
 
-### M2: Kickstart boot screen (waiting for the manual check)
+### M2: Kickstart boot screen (done)
 
 - [x] Memory map, Kickstart overlay, ROM loading
 - [x] CIA-A and CIA-B: timers, time-of-day counters, ports, interrupts
@@ -96,7 +96,7 @@ independent list of all 65,536 opcodes.
 still has to be compared with a real Amiga or an established emulator. Speed on
 the development machine: about 9 times real time.
 
-### M3: Workbench (waiting for a check with a real mouse)
+### M3: Workbench (done)
 
 - [x] Floppy drive: motor, stepping, side select, disk change, index pulse
 - [x] ADF loading and MFM encoding

@@ -21,9 +21,6 @@ use crate::picture::{self, FRAMES_PER_SECOND, HEIGHT, WIDTH};
 /// After a longer pause than this, the lost time is not caught up.
 const MAX_DELAY: Duration = Duration::from_millis(100);
 
-/// Modern mice report about twice as many steps per inch as an Amiga mouse.
-const MOUSE_SPEED: f64 = 0.5;
-
 type Screen = Surface<Rc<Window>, Rc<Window>>;
 
 struct App {
@@ -33,6 +30,7 @@ struct App {
     /// The mouse belongs to the Amiga.
     captured: bool,
     buttons: [bool; 2],
+    mouse_speed: f64,
     /// Mouse movement too small to pass on yet.
     movement: [f64; 2],
     screen: Option<(Rc<Window>, Screen)>,
@@ -40,7 +38,7 @@ struct App {
     error: Option<Box<dyn Error>>,
 }
 
-pub fn run(machine: Machine, drive: DiskFile) -> Result<(), Box<dyn Error>> {
+pub fn run(machine: Machine, drive: DiskFile, mouse_speed: f64) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     let mut app = App {
         machine,
@@ -48,6 +46,7 @@ pub fn run(machine: Machine, drive: DiskFile) -> Result<(), Box<dyn Error>> {
         keys_down: Vec::new(),
         captured: false,
         buttons: [false; 2],
+        mouse_speed,
         movement: [0.0; 2],
         screen: None,
         next_frame: Instant::now(),
@@ -241,7 +240,7 @@ impl ApplicationHandler for App {
             return;
         }
         let [x, y] = [(0, x), (1, y)].map(|(axis, delta)| {
-            let total = self.movement[axis] + delta * MOUSE_SPEED;
+            let total = self.movement[axis] + delta * self.mouse_speed;
             self.movement[axis] = total.fract();
             total.trunc() as i32
         });
