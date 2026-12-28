@@ -30,7 +30,9 @@ Hardware Reference Manual.
 - Floppy: only DF0, only ADF images. The motor reaches its speed at once, and
   there are no weak bits or odd track lengths, so copy protection does not work.
 - Caps Lock acts like a normal key, not a latching one as on the Amiga.
-- Not implemented until M4: audio, HAM, extra half-brite, dual playfield,
+- Audio: a new volume or word is heard at once, without the counters of the real
+  volume control. A silent channel gives level 0 rather than its last value.
+- Not implemented until later in M4: HAM, extra half-brite, dual playfield,
   collisions.
 - Simplified until M5: the exact pixel at which a register write takes effect,
   start-up delays of the Blitter and Copper, the extra Blitter cycle in some fill

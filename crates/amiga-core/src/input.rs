@@ -37,6 +37,24 @@ impl Mouse {
     }
 }
 
+/// What a joystick with one button is doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Joystick {
+    pub up: bool,
+    pub down: bool,
+    pub left: bool,
+    pub right: bool,
+    pub fire: bool,
+}
+
+impl Joystick {
+    /// JOY1DAT. The switches appear as if they were a mouse that has moved.
+    pub(crate) fn joydat(&self) -> u16 {
+        let pair = |high: bool, low: bool| (high as u16) << 1 | (high ^ low) as u16;
+        pair(self.left, self.up) << 8 | pair(self.right, self.down)
+    }
+}
+
 const POWER_UP_START: u8 = 0xfd;
 const POWER_UP_END: u8 = 0xfe;
 const KEY_UP: u8 = 0x80;

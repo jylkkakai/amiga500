@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use amiga_core::{Bus, Disk, FunctionCode, Lanes, Machine, ADF_SIZE, FRAME_WIDTH};
+use amiga_core::{Bus, Disk, FunctionCode, Joystick, Lanes, Machine, ADF_SIZE, AUDIO_RATE, FRAME_WIDTH};
 
 const CUSTOM: u32 = 0xdf_f000;
 const DMACONR: u32 = 0x002;
@@ -719,4 +719,205 @@ fn mouse_buttons_and_movement() {
     machine.hardware.set_mouse_buttons(true, true);
     assert_eq!(read(&mut machine, 0xbf_e000) & 0x40, 0);
     assert_eq!(read(&mut machine, CUSTOM + 0x016) & 0x400, 0);
+}
+
+/// Registers of a sound channel: location, length, period, volume and data.
+fn audio(channel: u32) -> [u32; 5] {
+    [0, 4, 6, 8, 10].map(|register| 0x0a0 + channel * 16 + register)
+}
+
+/// Puts one period of a square wave, 8 bytes, at $3000.
+fn square_wave(machine: &mut Machine) {
+    write_words(machine, 0x3000, &[0x7f7f, 0x7f7f, 0x8181, 0x8181]);
+}
+
+fn play(machine: &mut Machine, channel: u32, period: u16, volume: u16) {
+    let [location, length, per, vol, _] = audio(channel);
+    write_long(machine, CUSTOM + location, 0x3000);
+    set(
+        machine,
+        &[
+            (length, 4),
+            (per, period),
+            (vol, volume),
+            (DMACON, 0x8200 | 1 << channel),
+        ],
+    );
+}
+
+fn record(machine: &mut Machine, frames: u32) -> [Vec<f32>; 2] {
+    let mut sound = [Vec::new(), Vec::new()];
+    for _ in 0..frames {
+        machine.run_frame();
+        for sample in machine.hardware.sound() {
+            sound[0].push(sample[0]);
+            sound[1].push(sample[1]);
+        }
+    }
+    sound
+}
+
+fn frequency(sound: &[f32]) -> f64 {
+    let rises = sound.windows(2).filter(|pair| pair[0] < 0.0 && pair[1] >= 0.0).count();
+    rises as f64 * AUDIO_RATE / sound.len() as f64
+}
+
+/// The highest level in the second half, after the filters have settled.
+fn peak(sound: &[f32]) -> f32 {
+    sound[sound.len() / 2..]
+        .iter()
+        .fold(0.0, |peak, sample| peak.max(sample.abs()))
+}
+
+#[test]
+fn sound_has_the_right_pitch_and_side() {
+    for channel in 0..4 {
+        for period in [124, 428, 1000] {
+            let mut machine = machine(&[FOREVER]);
+            square_wave(&mut machine);
+            play(&mut machine, channel, period, 64);
+            let sound = record(&mut machine, 50);
+            let side = (channel == 1 || channel == 2) as usize;
+            let expected = 3_546_895.0 / period as f64 / 8.0;
+            let heard = frequency(&sound[side]);
+            assert!(
+                (heard / expected - 1.0).abs() < 0.01,
+                "period {period}: {heard} Hz, not {expected}"
+            );
+            assert!(sound[1 - side].iter().all(|&sample| sample == 0.0));
+        }
+    }
+}
+
+#[test]
+fn volume_is_linear_and_channels_add_up() {
+    let level = |volumes: &[(u32, u16)]| {
+        let mut machine = machine(&[FOREVER]);
+        square_wave(&mut machine);
+        for &(channel, volume) in volumes {
+            play(&mut machine, channel, 2000, volume);
+        }
+        peak(&record(&mut machine, 20)[0])
+    };
+    let full = level(&[(0, 64)]);
+    assert!((0.45..0.55).contains(&full), "{full}");
+    assert!((level(&[(0, 16)]) / full - 0.25).abs() < 0.001);
+    assert_eq!(level(&[(0, 0x7f)]), full, "bit 6 is the maximum");
+    assert_eq!(level(&[(0, 0)]), 0.0);
+    assert!(level(&[(0, 64), (3, 64)]) > full * 1.8);
+}
+
+#[test]
+fn power_led_filter_removes_high_tones() {
+    let level = |led: u8, period: u16| {
+        let mut machine = machine(&[FOREVER]);
+        square_wave(&mut machine);
+        write_byte(&mut machine, 0xbf_e001, led);
+        play(&mut machine, 0, period, 64);
+        peak(&record(&mut machine, 20)[0])
+    };
+    // 3.2 kHz, where the filter lets through about two thirds.
+    let near = level(0, 138) / level(2, 138);
+    assert!((0.5..0.75).contains(&near), "{near}");
+    let low = level(0, 2000) / level(2, 2000);
+    assert!((0.95..1.1).contains(&low), "{low}");
+}
+
+#[test]
+fn sound_interrupts_once_per_block() {
+    let setup = |machine: &mut Machine| {
+        square_wave(machine);
+        play(machine, 1, 500, 64);
+        set(machine, &[(0x09a, 0xc100)]);
+    };
+    // Four words of 1000 colour clocks each, in ten frames.
+    let count = count_interrupts(0x70, setup, &[0x33fc, 0x0100, 0x00df, 0xf09c], 10);
+    let expected = 10 * 313 * 227 / 4000;
+    assert!(
+        (expected - 2..=expected + 2).contains(&count),
+        "{count}, not {expected}"
+    );
+}
+
+#[test]
+fn the_cpu_can_play_without_dma() {
+    let mut machine = machine(&[FOREVER]);
+    let [_, _, period, volume, data] = audio(2);
+    set(&mut machine, &[(period, 1000), (volume, 64), (data, 0x7f7f)]);
+    assert_eq!(
+        read(&mut machine, CUSTOM + INTREQR) & 0x200,
+        0x200,
+        "asks for the next word"
+    );
+    let sound = record(&mut machine, 1);
+    // The request was not answered, so it stops after two bytes.
+    let loud = sound[1].iter().filter(|&&sample| sample > 0.25).count();
+    assert!((115..=135).contains(&loud), "{loud}");
+}
+
+#[test]
+fn a_channel_can_change_the_volume_or_period_of_the_next() {
+    let run = |adkcon: u16, word: u16| {
+        let mut machine = machine(&[FOREVER]);
+        square_wave(&mut machine);
+        write_words(&mut machine, 0x3100, &[word; 4]);
+        play(&mut machine, 1, 1000, 64);
+        play(&mut machine, 0, 1000, 64);
+        write_long(&mut machine, CUSTOM + 0x0a0, 0x3100);
+        set(&mut machine, &[(0x09e, adkcon)]);
+        let sound = record(&mut machine, 30);
+        assert!(peak(&sound[0]) < 0.001, "the first channel is silent");
+        (peak(&sound[1]), frequency(&sound[1]))
+    };
+    let (full, pitch) = run(0x8001, 64);
+    let (half, _) = run(0x8001, 32);
+    assert!((half / full - 0.5).abs() < 0.01);
+    let (_, high) = run(0x8010, 500);
+    assert!((high / pitch - 2.0).abs() < 0.05, "{high} {pitch}");
+}
+
+/// Values from the table in the Hardware Reference Manual: right is bit 1, left
+/// bit 9, down bits 1 xor 0, up bits 9 xor 8.
+#[test]
+fn joystick_in_port_2() {
+    let mut machine = machine(&[FOREVER]);
+    for value in 0..32u8 {
+        let on = |bit: u8| value >> bit & 1 != 0;
+        let (up, down, left, right, fire) = (on(0), on(1), on(2), on(3), on(4));
+        machine.hardware.set_joystick(Joystick {
+            up,
+            down,
+            left,
+            right,
+            fire,
+        });
+        let data = read(&mut machine, CUSTOM + 0x00c);
+        let bit = |n: u16| data >> n & 1 != 0;
+        assert_eq!((bit(1), bit(9)), (right, left));
+        assert_eq!((bit(1) ^ bit(0), bit(9) ^ bit(8)), (down, up));
+        assert_eq!(read(&mut machine, 0xbf_e000) & 0x80 == 0, fire);
+        assert_eq!(read(&mut machine, CUSTOM + 0x00a), 0, "the mouse port is separate");
+    }
+}
+
+/// AmigaDOS would otherwise go on with the directory of the old disk. That
+/// crashed The Settlers.
+#[test]
+fn drive_is_empty_while_disks_are_changed() {
+    let disk = |fill: u8| Disk::from_adf(&vec![fill; ADF_SIZE]).unwrap();
+    let mut machine = machine(&[FOREVER]);
+    machine.hardware.insert_disk(Some(disk(1)));
+    machine.hardware.change_disk(disk(2));
+    for _ in 0..149 {
+        assert!(machine.hardware.disk().is_none());
+        machine.run_frame();
+    }
+    machine.run_frame();
+    assert_eq!(machine.hardware.disk().unwrap().adf()[0], 2);
+    machine.hardware.change_disk(disk(3));
+    machine.hardware.insert_disk(None);
+    for _ in 0..200 {
+        machine.run_frame();
+    }
+    assert!(machine.hardware.disk().is_none(), "ejecting also cancels the change");
 }

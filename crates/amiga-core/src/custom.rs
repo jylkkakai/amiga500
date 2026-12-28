@@ -14,7 +14,7 @@ fn set_low(pointer: &mut u32, value: u16) {
 }
 
 /// Sets one half of a pointer that is spread over two registers.
-fn set_pointer(pointer: &mut u32, reg: u16, value: u16) {
+pub(crate) fn set_pointer(pointer: &mut u32, reg: u16, value: u16) {
     if reg & 2 == 0 {
         set_high(pointer, value);
     } else {
@@ -29,8 +29,9 @@ impl Hardware {
             0x004 => self.agnus.vposr(),
             0x006 => self.agnus.vhposr(),
             0x00a => self.mouse.joydat(),
-            // Disk data, joystick, collisions and paddles.
-            0x008 | 0x00c | 0x00e | 0x012 | 0x014 => 0,
+            0x00c => self.joystick.joydat(),
+            // Disk data, collisions and paddles.
+            0x008 | 0x00e | 0x012 | 0x014 => 0,
             0x010 => self.paula.adkcon,
             // The button lines are pulled up. The right mouse button is bit 10.
             0x016 => 0x5500 & !((self.mouse.right as u16) << 10),
@@ -96,10 +97,15 @@ impl Hardware {
             0x096 => {
                 set_clear(&mut self.agnus.dmacon, value);
                 self.agnus.dmacon &= 0x07ff;
+                self.update_audio_dma();
             }
             0x09a => set_clear(&mut self.paula.intena, value),
             0x09c => set_clear(&mut self.paula.intreq, value),
-            0x09e => set_clear(&mut self.paula.adkcon, value),
+            0x09e => self.write_adkcon(value),
+            0x0a0..=0x0de => {
+                let channel = (reg - 0x0a0) as usize / 16;
+                self.write_audio(channel, reg & 14, value);
+            }
             0x0e0..=0x0f6 => {
                 let plane = (reg - 0x0e0) as usize / 4;
                 set_pointer(&mut self.agnus.bpl_pointers[plane], reg - 0x0e0, value);
@@ -129,7 +135,6 @@ impl Hardware {
                 self.denise.write_sprite(sprite, reg & 6, value);
             }
             0x180..=0x1be => self.denise.palette[(reg - 0x180) as usize / 2] = value & 0xfff,
-            // Audio belongs to a later milestone.
             _ => {}
         }
     }

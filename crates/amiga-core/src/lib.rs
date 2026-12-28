@@ -4,6 +4,7 @@
 //! same input always gives the same output.
 
 mod agnus;
+mod audio;
 mod blitter;
 pub mod bus;
 mod cia;
@@ -21,10 +22,12 @@ mod memory;
 mod paula;
 mod sprites;
 
+pub use audio::AUDIO_RATE;
 pub use bus::{Bus, FunctionCode, Lanes};
 pub use cpu::Cpu;
 pub use denise::{FRAME_HEIGHT, FRAME_WIDTH};
 pub use disk::{Disk, DiskError, ADF_SIZE};
 pub use hardware::Hardware;
+pub use input::Joystick;
 pub use machine::Machine;
 pub use memory::RomError;

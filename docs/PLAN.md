@@ -116,15 +116,19 @@ Clock, runs Shell commands, and reads a saved file back after a restart. Sprite 
 
 ### M4: Games
 
-- [ ] Paula audio: four channels, volume, period, modulation, filter
-- [ ] Audio and video synchronisation without crackling
-- [ ] Joystick through keyboard and gamepad
+- [x] Paula audio: four channels, volume, period, modulation, filter
+- [x] Audio and video synchronisation without crackling
+- [x] Joystick through the keyboard
+- [ ] Joystick through a gamepad (when there is one to test with)
 - [ ] Dual playfield, HAM, extra half-brite, interlace, hardware scrolling
 - [ ] Sprite collisions, and priorities with dual playfield
-- [ ] Disk swapping while running
+- [x] Disk swapping while running
 
 **Done when:** a chosen list of about five games is playable from start to
 finish of the first level, with correct sound.
+
+The games are Lemmings, The Secret of Monkey Island, The Settlers, Syndicate and
+Turrican II.
 
 ### M5: Accuracy
 

@@ -1,6 +1,8 @@
 //! Agnus: beam position, DMA control and bitplane DMA.
 
 pub(crate) mod dma {
+    /// The first of the four sound channels.
+    pub const AUDIO0: u16 = 1 << 0;
     pub const DISK: u16 = 1 << 4;
     pub const SPRITES: u16 = 1 << 5;
     pub const BLITTER: u16 = 1 << 6;

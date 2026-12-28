@@ -3,6 +3,7 @@
 mod disk_file;
 mod keys;
 mod picture;
+mod sound;
 mod window;
 
 use std::path::PathBuf;
@@ -10,6 +11,7 @@ use std::process::ExitCode;
 
 use amiga_core::Machine;
 use disk_file::DiskFile;
+use sound::Sound;
 
 const USAGE: &str = "\
 usage: amiga-desktop [options] [disk.adf]
@@ -20,12 +22,15 @@ time. The original file is never written to.
   --rom FILE          Kickstart ROM (default: roms/kick13.rom)
   --write-protect     do not let the Amiga write to the disk
   --mouse-speed N     higher is faster (default: 0.8)
+  --no-sound          stay silent
   --screenshot FILE   do not open a window; save the picture as PNG instead
   --frames N          how many frames to run before the screenshot (default: 300)
   --help              show this text
 
 In the window:
   drop an ADF file    insert that disk
+  End                 next disk, if there are Game A.adf, Game B.adf and so on
+  arrows, right Ctrl  joystick and its button, besides being Amiga keys
   click               give the mouse to the Amiga
   F11                 eject the disk
   F12                 get the mouse back
@@ -36,6 +41,7 @@ struct Options {
     disk: Option<PathBuf>,
     write_protect: bool,
     mouse_speed: f64,
+    sound: bool,
     screenshot: Option<PathBuf>,
     frames: u32,
 }
@@ -47,6 +53,7 @@ fn parse_options() -> Result<Option<Options>, String> {
         disk: None,
         write_protect: false,
         mouse_speed: 0.8,
+        sound: true,
         screenshot: None,
         frames: 300,
     };
@@ -61,6 +68,7 @@ fn parse_options() -> Result<Option<Options>, String> {
                 let speed = text.parse().ok().filter(|speed| (0.05..=20.0).contains(speed));
                 options.mouse_speed = speed.ok_or(format!("the mouse speed must be from 0.05 to 20, not {text}"))?;
             }
+            "--no-sound" => options.sound = false,
             "--screenshot" => options.screenshot = Some(value()?.into()),
             "--frames" => {
                 let text = value()?;
@@ -75,6 +83,11 @@ fn parse_options() -> Result<Option<Options>, String> {
     Ok(Some(options))
 }
 
+/// The emulator is still useful without sound.
+fn open_sound() -> Option<Sound> {
+    Sound::new().map_err(|error| eprintln!("no sound: {error}")).ok()
+}
+
 fn run() -> Result<(), String> {
     let Some(options) = parse_options()? else {
         println!("{USAGE}");
@@ -85,10 +98,11 @@ fn run() -> Result<(), String> {
     let mut machine = Machine::new(&rom).map_err(|error| format!("{}: {error}", options.rom.display()))?;
     let mut drive = DiskFile::new(options.write_protect);
     if let Some(path) = &options.disk {
-        drive.insert(&mut machine, path)?;
+        drive.insert_set(&mut machine, path)?;
     }
     let Some(path) = options.screenshot else {
-        return window::run(machine, drive, options.mouse_speed).map_err(|error| error.to_string());
+        let sound = if options.sound { open_sound() } else { None };
+        return window::run(machine, drive, sound, options.mouse_speed).map_err(|error| error.to_string());
     };
 
     let start = std::time::Instant::now();

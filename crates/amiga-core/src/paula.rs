@@ -6,6 +6,8 @@ pub(crate) mod irq {
     pub const PORTS: u16 = 1 << 3;
     pub const VERTB: u16 = 1 << 5;
     pub const BLIT: u16 = 1 << 6;
+    /// The first of the four sound channels.
+    pub const AUD0: u16 = 1 << 7;
     pub const DSKSYN: u16 = 1 << 12;
     pub const EXTER: u16 = 1 << 13;
     pub const MASTER: u16 = 1 << 14;

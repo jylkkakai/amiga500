@@ -1,7 +1,8 @@
 # amiga500
 
 An Amiga 500 emulator. Early development: it boots Kickstart 1.3 and
-Workbench 1.3 from ADF disks, with keyboard and mouse. There is no sound yet.
+Workbench 1.3 from ADF disks, with sound, keyboard, mouse and joystick. Some
+graphics modes are still missing.
 
 ## Target machine
 
@@ -47,6 +48,12 @@ cargo run --release -- disks/workbench.adf
 You can also drop an ADF file on the window. Click to give the mouse to the
 Amiga, and press F12 to get it back; `--mouse-speed` changes its speed. Changes to a disk are saved next to it as
 `workbench.changed.adf`; the original file is never written to.
+
+The arrow keys and the right Ctrl key are also the joystick. If a program has
+several disks named `Game A.adf`, `Game B.adf` and so on, start with the first and
+press End for the next one. It goes in after three seconds.
+
+On Linux, building needs the ALSA headers (`libasound2-dev`).
 
 Keys work by position, as on a real Amiga. Each Workbench disk selects its own
 national layout, so some characters may be on other keys than you expect.

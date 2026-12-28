@@ -1,6 +1,7 @@
 //! Everything on the bus except the CPU, and the clock that drives it.
 
 use crate::agnus::{Agnus, BeamEvent};
+use crate::audio::Audio;
 use crate::blitter::Blitter;
 use crate::bus::{Bus, FunctionCode, Lanes};
 use crate::cia::Cia;
@@ -9,13 +10,18 @@ use crate::denise::{Denise, FRAME_HEIGHT, FRAME_WIDTH};
 use crate::disk::Disk;
 use crate::disk_dma::{DiskController, BIT_CLOCKS};
 use crate::drive::Drive;
-use crate::input::{Keyboard, Mouse};
+use crate::input::{Joystick, Keyboard, Mouse};
 use crate::memory::{Memory, RomError};
 use crate::paula::{irq, Paula};
 use crate::sprites::SpriteDma;
 
 /// Colour clocks per cycle of the E clock, which drives the CIAs.
 const E_CLOCK: u64 = 5;
+
+/// Frames for which the drive stays empty when disks are changed. AmigaDOS looks
+/// every 2.5 seconds, and keeps using what it remembers of the old disk if it
+/// has not seen an empty drive.
+const DISK_CHANGE_FRAMES: u32 = 150;
 
 /// What an address selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,16 +41,21 @@ pub struct Hardware {
     pub(crate) blitter: Blitter,
     pub(crate) denise: Denise,
     pub(crate) paula: Paula,
+    pub(crate) audio: Audio,
     pub(crate) disk: DiskController,
     pub(crate) sprites: [SpriteDma; 8],
     pub(crate) mouse: Mouse,
+    pub(crate) joystick: Joystick,
     pub(crate) keyboard: Keyboard,
-    cia_a: Cia,
+    pub(crate) cia_a: Cia,
     pub(crate) cia_b: Cia,
     pub(crate) drive: Drive,
+    /// The disk that goes in after this many frames.
+    next_disk: Option<(Disk, u32)>,
     /// Colour clocks since power on.
     clock: u64,
     frame: Vec<u16>,
+    sound: Vec<[f32; 2]>,
     frames: u64,
 }
 
@@ -57,15 +68,19 @@ impl Hardware {
             blitter: Blitter::new(),
             denise: Denise::new(),
             paula: Paula::default(),
+            audio: Audio::default(),
             disk: DiskController::new(),
             sprites: Default::default(),
             mouse: Mouse::default(),
+            joystick: Joystick::default(),
             keyboard: Keyboard::new(),
             cia_a: Cia::new(),
             cia_b: Cia::new(),
             drive: Drive::new(),
+            next_disk: None,
             clock: 0,
             frame: vec![0; FRAME_WIDTH * FRAME_HEIGHT],
+            sound: Vec::new(),
             frames: 0,
         })
     }
@@ -73,6 +88,12 @@ impl Hardware {
     /// The last complete picture, as 12-bit colours, `FRAME_WIDTH` per line.
     pub fn frame(&self) -> &[u16] {
         &self.frame
+    }
+
+    /// The sound of the last complete picture, left and right from -1 to 1, with
+    /// `AUDIO_RATE` samples per second.
+    pub fn sound(&self) -> &[[f32; 2]] {
+        &self.sound
     }
 
     /// Number of complete pictures since power on.
@@ -97,7 +118,15 @@ impl Hardware {
 
     /// Puts a disk into DF0, or takes it out. Returns the old one.
     pub fn insert_disk(&mut self, disk: Option<Disk>) -> Option<Disk> {
+        self.next_disk = None;
         self.drive.insert(disk)
+    }
+
+    /// Takes out the disk and puts in another one after three seconds, as a
+    /// person would.
+    pub fn change_disk(&mut self, disk: Disk) {
+        self.drive.insert(None);
+        self.next_disk = Some((disk, DISK_CHANGE_FRAMES));
     }
 
     pub fn disk(&self) -> Option<&Disk> {
@@ -116,6 +145,11 @@ impl Hardware {
     pub fn set_mouse_buttons(&mut self, left: bool, right: bool) {
         self.mouse.left = left;
         self.mouse.right = right;
+    }
+
+    /// Moves the joystick in port 2.
+    pub fn set_joystick(&mut self, joystick: Joystick) {
+        self.joystick = joystick;
     }
 
     /// Kickstart appears at address 0 until CIA-A turns the overlay off.
@@ -154,6 +188,7 @@ impl Hardware {
         if self.clock.is_multiple_of(BIT_CLOCKS) && self.drive.motor() {
             self.disk_bit();
         }
+        self.audio_clock();
         if let Some(byte) = self.keyboard.tick() {
             self.cia_a.receive(byte);
         }
@@ -187,16 +222,25 @@ impl Hardware {
             self.denise.write_plane(plane, word, self.agnus.h);
             return true;
         }
-        self.agnus.is_refresh() || self.disk_slot() || self.sprite_slot()
+        self.agnus.is_refresh() || self.disk_slot() || self.audio_slot() || self.sprite_slot()
     }
 
     fn start_line(&mut self) {
         self.denise.start_line();
+        self.audio.start_line();
         self.cia_b.tick_tod();
     }
 
     fn start_frame(&mut self) {
         self.denise.take_frame(&mut self.frame);
+        self.audio.take_samples(&mut self.sound);
+        if let Some((disk, frames)) = self.next_disk.take() {
+            if frames > 1 {
+                self.next_disk = Some((disk, frames - 1));
+            } else {
+                self.drive.insert(Some(disk));
+            }
+        }
         self.frames += 1;
         self.cia_a.tick_tod();
         self.mouse.start_frame();
@@ -237,7 +281,8 @@ impl Hardware {
         let mut word = 0xffff;
         if addr & 0x1000 == 0 && lanes != Lanes::Upper {
             // Bit 6 is the left mouse button and bit 7 the joystick button.
-            self.cia_a.input[0] = 0x83 | (!self.mouse.left as u8) << 6 | self.drive.status();
+            let buttons = (!self.joystick.fire as u8) << 7 | (!self.mouse.left as u8) << 6;
+            self.cia_a.input[0] = 0x03 | buttons | self.drive.status();
             word = word & 0xff00 | self.cia_a.read(reg) as u16;
         }
         if addr & 0x2000 == 0 && lanes != Lanes::Lower {
@@ -315,6 +360,7 @@ impl Bus for Hardware {
         self.drive.set_control(0xff);
         self.agnus.dmacon = 0;
         self.paula = Paula::default();
+        self.audio.reset();
         self.disk.set_length(0, 0);
         self.write_custom(0x100, 0);
     }
