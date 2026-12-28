@@ -3,11 +3,14 @@
 const ICR_TIMER_A: u8 = 1;
 const ICR_TIMER_B: u8 = 2;
 const ICR_ALARM: u8 = 4;
+const ICR_SERIAL: u8 = 8;
+const ICR_FLAG: u8 = 16;
 
 const CR_START: u8 = 0x01;
 const CR_ONE_SHOT: u8 = 0x08;
 const CR_LOAD: u8 = 0x10;
 const CRA_COUNT_CNT: u8 = 0x20;
+const CRA_SERIAL_OUT: u8 = 0x40;
 const CRB_ALARM: u8 = 0x80;
 
 #[derive(Clone, Debug)]
@@ -80,6 +83,8 @@ pub(crate) struct Cia {
     tod_stopped: bool,
     alarm: u32,
     serial: u8,
+    /// The serial port has been switched to output and back.
+    handshake: bool,
     icr_data: u8,
     icr_mask: u8,
 }
@@ -97,6 +102,7 @@ impl Cia {
             tod_stopped: true,
             alarm: 0,
             serial: 0,
+            handshake: false,
             icr_data: 0,
             icr_mask: 0,
         }
@@ -134,6 +140,25 @@ impl Cia {
         if count_b && self.timer_b.count() {
             self.icr_data |= ICR_TIMER_B;
         }
+    }
+
+    /// A pulse on the FLAG pin.
+    pub fn flag(&mut self) {
+        self.icr_data |= ICR_FLAG;
+    }
+
+    /// A byte has arrived at the serial port.
+    pub fn receive(&mut self, byte: u8) {
+        if self.timer_a.control & CRA_SERIAL_OUT == 0 {
+            self.serial = byte;
+            self.icr_data |= ICR_SERIAL;
+        }
+    }
+
+    /// Whether the serial line has been pulled low since the last call, which
+    /// is how a byte from the keyboard is confirmed.
+    pub fn take_handshake(&mut self) -> bool {
+        std::mem::take(&mut self.handshake)
     }
 
     /// A pulse on the TOD pin.
@@ -201,7 +226,10 @@ impl Cia {
                     self.icr_mask &= !value;
                 }
             }
-            14 => self.timer_a.write_control(value),
+            14 => {
+                self.handshake |= self.timer_a.control & !value & CRA_SERIAL_OUT != 0;
+                self.timer_a.write_control(value);
+            }
             15 => self.timer_b.write_control(value),
             _ => {}
         }

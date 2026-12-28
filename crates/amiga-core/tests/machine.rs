@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use amiga_core::{Bus, FunctionCode, Lanes, Machine, FRAME_WIDTH};
+use amiga_core::{Bus, Disk, FunctionCode, Lanes, Machine, ADF_SIZE, FRAME_WIDTH};
 
 const CUSTOM: u32 = 0xdf_f000;
 const DMACONR: u32 = 0x002;
@@ -582,4 +582,141 @@ fn runs_are_identical() {
         )
     };
     assert!(run() == run());
+}
+
+/// Selects DF0 with the motor on.
+fn start_drive(machine: &mut Machine) {
+    write_byte(machine, 0xbf_d300, 0xff);
+    write_byte(machine, 0xbf_d100, 0x7f);
+    write_byte(machine, 0xbf_d100, 0x77);
+}
+
+#[test]
+fn disk_dma_starts_after_the_sync_word() {
+    let mut machine = machine(&[FOREVER]);
+    machine
+        .hardware
+        .insert_disk(Some(Disk::from_adf(&vec![0; ADF_SIZE]).unwrap()));
+    start_drive(&mut machine);
+    set(&mut machine, &[(DMACON, 0x8210), (0x09e, 0x9500), (0x07e, 0x4489)]);
+    write_long(&mut machine, CUSTOM + 0x020, 0x5000);
+    write(&mut machine, 0x5000 + 200, 0x1234);
+    set(&mut machine, &[(0x024, 0x8064)]);
+    machine.run_frame();
+    assert_eq!(machine.hardware.peek(0x5000), 0, "DSKLEN has to be written twice");
+    set(&mut machine, &[(0x024, 0x8064)]);
+    // A sector passes in about 17 milliseconds.
+    for _ in 0..3 {
+        machine.run_frame();
+    }
+    assert_eq!(
+        read(&mut machine, CUSTOM + INTREQR) & 0x1002,
+        0x1002,
+        "block done and sync found"
+    );
+    assert_eq!(machine.hardware.peek(0x5000), 0x4489, "the second sync word is data");
+    // Format, track 0, some sector: the odd bits of $ff00 are $5500.
+    assert_eq!(machine.hardware.peek(0x5002) & 0x5555, 0x5500);
+    assert_eq!(machine.hardware.peek(0x5000 + 200), 0x1234, "no more than 100 words");
+}
+
+#[test]
+fn index_pulse_interrupts_five_times_per_second() {
+    let setup = |machine: &mut Machine| {
+        machine
+            .hardware
+            .insert_disk(Some(Disk::from_adf(&vec![0; ADF_SIZE]).unwrap()));
+        start_drive(machine);
+        write_byte(machine, 0xbf_dd00, 0x90);
+        set(machine, &[(0x09a, 0xe000)]);
+    };
+    // tst.b $bfdd00 / move.w #$2000,$dff09c
+    let acknowledge = [0x4a39, 0x00bf, 0xdd00, 0x33fc, 0x2000, 0x00df, 0xf09c];
+    let count = count_interrupts(0x78, setup, &acknowledge, 100);
+    assert!((9..=10).contains(&count), "{count} in two seconds");
+}
+
+/// A display with sprite 0 (and 1) at low resolution pixel 40, line 60.
+fn sprite_picture(second: Option<[u16; 2]>, bplcon2: u16, plane: u16) -> Vec<u16> {
+    let mut machine = machine(&[FOREVER]);
+    let (x, y) = (128 + 40, 44 + 60);
+    let position = y << 8 | x >> 1;
+    let control = |attached: u16| (y + 2) << 8 | attached | x & 1;
+    write_words(
+        &mut machine,
+        0x3000,
+        &[position, control(0), 0xc000, 0xa000, 0x8000, 0, 0, 0],
+    );
+    let [a, b] = second.unwrap_or_default();
+    let words = [position, control(0x80), a, b, 0, 0, 0, 0];
+    write_words(&mut machine, 0x3100, if second.is_some() { &words } else { &[0; 8] });
+    for word in 0..20 * 256 {
+        write(&mut machine, BITMAP + word * 2, plane);
+    }
+    let mut list = vec![0x00e0, (BITMAP >> 16) as u16, 0x00e2, BITMAP as u16];
+    for sprite in 0..8 {
+        let address = [0x3000, 0x3100, 0x3200][sprite.min(2)];
+        list.extend([0x0120 + sprite as u16 * 4, 0, 0x0122 + sprite as u16 * 4, address]);
+    }
+    list.extend([0xffff, 0xfffe]);
+    write_words(&mut machine, 0x2000, &list);
+    write_long(&mut machine, CUSTOM + COP1LC, 0x2000);
+    for color in 0..32 {
+        set(&mut machine, &[(COLOR00 + color * 2, color as u16)]);
+    }
+    set(
+        &mut machine,
+        &[(0x100, 0x1000), (0x102, 0), (0x104, bplcon2), (0x108, 0)],
+    );
+    set(
+        &mut machine,
+        &[(0x08e, 0x2c81), (0x090, 0x2cc1), (0x092, 0x38), (0x094, 0xd0)],
+    );
+    set(&mut machine, &[(COPJMP1, 0), (DMACON, 0x83a0)]);
+    machine.run_frame();
+    machine.run_frame();
+    let frame = machine.hardware.frame();
+    let left = (0x81 + 40) * 2;
+    assert!(
+        frame[(44 + 62) * FRAME_WIDTH + left..][..8].iter().all(|&c| c < 16),
+        "two lines high"
+    );
+    // Four low resolution pixels of both lines.
+    [104, 105]
+        .into_iter()
+        .flat_map(|y| (0..4).map(move |x| frame[y * FRAME_WIDTH + left + x * 2]))
+        .collect()
+}
+
+#[test]
+fn sprites_show_their_image() {
+    // First line %1100 and %1010, second line %1000 and %0000.
+    assert_eq!(sprite_picture(None, 0x24, 0), [19, 17, 18, 0, 17, 0, 0, 0]);
+}
+
+#[test]
+fn attached_sprites_have_fifteen_colors() {
+    assert_eq!(
+        sprite_picture(Some([0x8000, 0x4000]), 0x24, 0),
+        [16 + 7, 16 + 9, 16 + 2, 0, 17, 0, 0, 0]
+    );
+}
+
+#[test]
+fn sprite_priority_against_the_picture() {
+    assert_eq!(sprite_picture(None, 0x24, 0xffff), [19, 17, 18, 1, 17, 1, 1, 1]);
+    assert_eq!(sprite_picture(None, 0, 0xffff), [1; 8]);
+}
+
+#[test]
+fn mouse_buttons_and_movement() {
+    let mut machine = machine(&[FOREVER]);
+    machine.hardware.move_mouse(5, -2);
+    machine.run_frame();
+    assert_eq!(read(&mut machine, CUSTOM + 0x00a), 0xfe05);
+    assert_eq!(read(&mut machine, 0xbf_e000) & 0x40, 0x40);
+    assert_eq!(read(&mut machine, CUSTOM + 0x016) & 0x400, 0x400);
+    machine.hardware.set_mouse_buttons(true, true);
+    assert_eq!(read(&mut machine, 0xbf_e000) & 0x40, 0);
+    assert_eq!(read(&mut machine, CUSTOM + 0x016) & 0x400, 0);
 }

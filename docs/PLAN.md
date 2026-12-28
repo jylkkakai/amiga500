@@ -96,17 +96,22 @@ independent list of all 65,536 opcodes.
 still has to be compared with a real Amiga or an established emulator. Speed on
 the development machine: about 9 times real time.
 
-### M3: Workbench
+### M3: Workbench (waiting for a Workbench disk)
 
-- [ ] Floppy drive: motor, stepping, side select, disk change, index pulse
-- [ ] ADF loading and MFM encoding
-- [ ] Disk DMA and sync word
-- [ ] Hardware sprites (the mouse pointer is one)
-- [ ] Mouse and keyboard, including the keyboard handshake
-- [ ] Disk writing, saved to a separate file so the original ADF is untouched
+- [x] Floppy drive: motor, stepping, side select, disk change, index pulse
+- [x] ADF loading and MFM encoding
+- [x] Disk DMA and sync word
+- [x] Hardware sprites (the mouse pointer is one)
+- [x] Mouse and keyboard, including the keyboard handshake
+- [x] Disk writing, saved to a separate file so the original ADF is untouched
 
 **Done when:** Workbench 1.3 boots, and windows and programs can be opened with
 the mouse.
+
+**Result:** tested with disks made by our own tests, using the original software
+in Kickstart: `trackdisk.device` reads and writes sectors, and AmigaDOS starts,
+takes typed commands and lets its window be dragged. Workbench itself has not
+been tried yet. Sprite attachment and priorities were done early.
 
 ### M4: Games
 
@@ -114,7 +119,7 @@ the mouse.
 - [ ] Audio and video synchronisation without crackling
 - [ ] Joystick through keyboard and gamepad
 - [ ] Dual playfield, HAM, extra half-brite, interlace, hardware scrolling
-- [ ] Sprite attachment, priorities and collisions
+- [ ] Sprite collisions, and priorities with dual playfield
 - [ ] Disk swapping while running
 
 **Done when:** a chosen list of about five games is playable from start to

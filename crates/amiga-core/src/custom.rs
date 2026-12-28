@@ -1,5 +1,6 @@
 //! The custom chip registers at $DFF000.
 
+use crate::agnus::dma;
 use crate::blitter::{A, B, C, D};
 use crate::paula::{irq, set_clear};
 use crate::Hardware;
@@ -27,13 +28,15 @@ impl Hardware {
             0x002 => self.agnus.dmacon | (self.blitter.busy as u16) << 14 | (self.blitter.zero as u16) << 13,
             0x004 => self.agnus.vposr(),
             0x006 => self.agnus.vhposr(),
-            // Disk data, mouse, joystick, collisions and paddles.
-            0x008..=0x00e | 0x012 | 0x014 | 0x01a => 0,
+            0x00a => self.mouse.joydat(),
+            // Disk data, joystick, collisions and paddles.
+            0x008 | 0x00c | 0x00e | 0x012 | 0x014 => 0,
             0x010 => self.paula.adkcon,
-            // The button lines are pulled up.
-            0x016 => 0x5500,
+            // The button lines are pulled up. The right mouse button is bit 10.
+            0x016 => 0x5500 & !((self.mouse.right as u16) << 10),
             // The serial port is always ready to send.
             0x018 => 0x3800,
+            0x01a => self.disk.read_byte(self.agnus.dma_enabled(dma::DISK)),
             0x01c => self.paula.intena,
             0x01e => self.paula.intreq,
             _ => 0xffff,
@@ -42,6 +45,8 @@ impl Hardware {
 
     pub(crate) fn write_custom(&mut self, reg: u16, value: u16) {
         match reg {
+            0x020 | 0x022 => set_pointer(&mut self.disk.pointer, reg - 0x020, value),
+            0x024 => self.disk.set_length(value, self.paula.adkcon),
             0x02a => {
                 self.agnus.long_frame = value & 0x8000 != 0;
                 self.agnus.set_v(self.agnus.v & 0xff | (value & 1) << 8);
@@ -69,6 +74,7 @@ impl Hardware {
             0x070 => self.blitter.data[C] = value,
             0x072 => self.blitter.set_b(value),
             0x074 => self.blitter.data[A] = value,
+            0x07e => self.disk.sync = value,
             0x080..=0x086 => {
                 let list = (reg - 0x080) as usize / 4;
                 set_pointer(&mut self.copper.locations[list], reg - 0x080, value);
@@ -109,8 +115,21 @@ impl Hardware {
             0x110..=0x11a => {
                 self.denise.write_plane((reg - 0x110) as usize / 2, value, self.agnus.h);
             }
+            0x120..=0x13e => {
+                let sprite = (reg - 0x120) as usize / 4;
+                set_pointer(&mut self.sprites[sprite].pointer, reg - 0x120, value);
+            }
+            0x140..=0x17e => {
+                let sprite = (reg - 0x140) as usize / 8;
+                match reg & 6 {
+                    0 => self.sprites[sprite].set_position(value),
+                    2 => self.sprites[sprite].set_control(value),
+                    _ => {}
+                }
+                self.denise.write_sprite(sprite, reg & 6, value);
+            }
             0x180..=0x1be => self.denise.palette[(reg - 0x180) as usize / 2] = value & 0xfff,
-            // Disk, audio and sprites belong to later milestones.
+            // Audio belongs to a later milestone.
             _ => {}
         }
     }

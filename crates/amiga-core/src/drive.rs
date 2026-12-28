@@ -1,60 +1,162 @@
-//! Floppy drive DF0. For now it never contains a disk.
+//! Floppy drive DF0.
 
+use crate::disk::{Disk, MFM_BITS};
+
+// CIA-B port B. All signals are active low.
+const MOTOR: u8 = 0x80;
 const SELECT: u8 = 0x08;
+const LOWER_HEAD: u8 = 0x04;
 const DIRECTION: u8 = 0x02;
 const STEP: u8 = 0x01;
-const LAST_CYLINDER: u8 = 81;
+const LAST_CYLINDER: u8 = 79;
 
+// CIA-A port A, active low too.
 const NOT_CHANGED: u8 = 0x04;
+const NOT_PROTECTED: u8 = 0x08;
 const NOT_TRACK_0: u8 = 0x10;
+const NOT_READY: u8 = 0x20;
 
 pub(crate) struct Drive {
-    /// Last value of CIA-B port B. All signals are active low.
+    disk: Option<Disk>,
     control: u8,
+    motor: bool,
     cylinder: u8,
+    /// Position of the head on the track, in bits.
+    position: usize,
+    /// The disk has been removed since the head last moved with a disk in.
+    disk_changed: bool,
 }
 
 impl Drive {
     pub fn new() -> Drive {
         Drive {
+            disk: None,
             control: 0xff,
+            motor: false,
             cylinder: 0,
+            position: 0,
+            disk_changed: true,
         }
     }
 
+    /// Puts a disk in and returns the one that was there.
+    pub fn insert(&mut self, disk: Option<Disk>) -> Option<Disk> {
+        self.disk_changed = true;
+        std::mem::replace(&mut self.disk, disk)
+    }
+
+    pub fn disk(&self) -> Option<&Disk> {
+        self.disk.as_ref()
+    }
+
+    pub fn disk_mut(&mut self) -> Option<&mut Disk> {
+        self.disk.as_mut()
+    }
+
+    fn selected(&self) -> bool {
+        self.control & SELECT == 0
+    }
+
+    pub fn motor(&self) -> bool {
+        self.motor
+    }
+
     pub fn set_control(&mut self, value: u8) {
+        let was_selected = self.selected();
         let stepped = self.control & STEP == 0 && value & STEP != 0;
-        if stepped && value & SELECT == 0 {
+        self.control = value;
+        if !self.selected() {
+            return;
+        }
+        // The drive looks at the motor line at the moment it is selected.
+        if !was_selected {
+            self.motor = value & MOTOR == 0;
+        }
+        if stepped {
             if value & DIRECTION != 0 {
                 self.cylinder = self.cylinder.saturating_sub(1);
             } else {
                 self.cylinder = (self.cylinder + 1).min(LAST_CYLINDER);
             }
+            if self.disk.is_some() {
+                self.disk_changed = false;
+            }
         }
-        self.control = value;
     }
 
     /// Bits 2-5 of CIA-A port A: disk change, write protect, track 0, ready.
     pub fn status(&self) -> u8 {
-        let mut status = 0x3c;
-        if self.control & SELECT == 0 {
+        let mut status = NOT_CHANGED | NOT_PROTECTED | NOT_TRACK_0 | NOT_READY;
+        if !self.selected() {
+            return status;
+        }
+        if self.disk_changed {
             status &= !NOT_CHANGED;
-            if self.cylinder == 0 {
-                status &= !NOT_TRACK_0;
-            }
+        }
+        if self.disk.as_ref().is_some_and(Disk::write_protected) {
+            status &= !NOT_PROTECTED;
+        }
+        if self.cylinder == 0 {
+            status &= !NOT_TRACK_0;
+        }
+        if self.motor && self.disk.is_some() {
+            status &= !NOT_READY;
         }
         status
+    }
+
+    fn track(&self) -> usize {
+        self.cylinder as usize * 2 + (self.control & LOWER_HEAD == 0) as usize
+    }
+
+    /// The disk moves on by one bit. Returns true at the index hole.
+    pub fn rotate(&mut self) -> bool {
+        if !self.motor || self.disk.is_none() {
+            return false;
+        }
+        self.position = (self.position + 1) % MFM_BITS;
+        self.position == 0
+    }
+
+    pub fn read_bit(&mut self) -> bool {
+        let (track, position) = (self.track(), self.position);
+        let active = self.selected() && self.motor;
+        active && self.disk.as_mut().is_some_and(|disk| disk.read_bit(track, position))
+    }
+
+    pub fn write_bit(&mut self, bit: bool) {
+        let (track, position) = (self.track(), self.position);
+        if !self.selected() || !self.motor {
+            return;
+        }
+        if let Some(disk) = self.disk.as_mut().filter(|disk| !disk.write_protected()) {
+            disk.write_bit(track, position, bit);
+        }
+    }
+
+    pub fn finish_write(&mut self) {
+        let track = self.track();
+        if let Some(disk) = &mut self.disk {
+            disk.finish_write(track);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::disk::ADF_SIZE;
+
+    const IDLE: u8 = !SELECT;
 
     fn step(drive: &mut Drive, direction: u8) {
-        let base = !SELECT & !DIRECTION | direction;
+        let base = IDLE & !DIRECTION | direction;
         drive.set_control(base & !STEP);
         drive.set_control(base);
+    }
+
+    fn disk() -> Option<Disk> {
+        Disk::from_adf(&vec![0; ADF_SIZE]).ok()
     }
 
     #[test]
@@ -68,6 +170,55 @@ mod tests {
             step(&mut drive, DIRECTION);
         }
         assert_eq!(drive.status() & NOT_TRACK_0, 0);
+    }
+
+    #[test]
+    fn disk_change_clears_on_a_step_with_a_disk() {
+        let mut drive = Drive::new();
+        step(&mut drive, 0);
         assert_eq!(drive.status() & NOT_CHANGED, 0, "no disk");
+        drive.insert(disk());
+        assert_eq!(drive.status() & NOT_CHANGED, 0, "not stepped yet");
+        step(&mut drive, 0);
+        assert_eq!(drive.status() & NOT_CHANGED, NOT_CHANGED);
+        assert!(drive.insert(None).is_some());
+        assert_eq!(drive.status() & NOT_CHANGED, 0);
+    }
+
+    #[test]
+    fn motor_follows_its_line_only_when_selected() {
+        let mut drive = Drive::new();
+        drive.insert(disk());
+        drive.set_control(!MOTOR);
+        assert!(!drive.motor());
+        drive.set_control(!MOTOR & !SELECT);
+        assert!(drive.motor());
+        assert_eq!(drive.status() & NOT_READY, 0);
+        drive.set_control(!SELECT);
+        assert!(drive.motor(), "the line is only looked at on selection");
+        drive.set_control(0xff);
+        drive.set_control(!SELECT);
+        assert!(!drive.motor());
+    }
+
+    #[test]
+    fn index_pulse_comes_once_per_turn() {
+        let mut drive = Drive::new();
+        drive.insert(disk());
+        drive.set_control(!MOTOR & !SELECT);
+        assert_eq!((0..MFM_BITS * 3).filter(|_| drive.rotate()).count(), 3);
+    }
+
+    #[test]
+    fn write_protection() {
+        let mut drive = Drive::new();
+        let mut protected = disk().unwrap();
+        protected.set_write_protected(true);
+        drive.insert(Some(protected));
+        drive.set_control(!MOTOR & !SELECT);
+        assert_eq!(drive.status() & NOT_PROTECTED, 0);
+        let before = drive.read_bit();
+        drive.write_bit(!before);
+        assert_eq!(drive.read_bit(), before);
     }
 }

@@ -6,9 +6,13 @@ use crate::bus::{Bus, FunctionCode, Lanes};
 use crate::cia::Cia;
 use crate::copper::Copper;
 use crate::denise::{Denise, FRAME_HEIGHT, FRAME_WIDTH};
+use crate::disk::Disk;
+use crate::disk_dma::{DiskController, BIT_CLOCKS};
 use crate::drive::Drive;
+use crate::input::{Keyboard, Mouse};
 use crate::memory::{Memory, RomError};
 use crate::paula::{irq, Paula};
+use crate::sprites::SpriteDma;
 
 /// Colour clocks per cycle of the E clock, which drives the CIAs.
 const E_CLOCK: u64 = 5;
@@ -31,9 +35,13 @@ pub struct Hardware {
     pub(crate) blitter: Blitter,
     pub(crate) denise: Denise,
     pub(crate) paula: Paula,
+    pub(crate) disk: DiskController,
+    pub(crate) sprites: [SpriteDma; 8],
+    pub(crate) mouse: Mouse,
+    pub(crate) keyboard: Keyboard,
     cia_a: Cia,
-    cia_b: Cia,
-    drive: Drive,
+    pub(crate) cia_b: Cia,
+    pub(crate) drive: Drive,
     /// Colour clocks since power on.
     clock: u64,
     frame: Vec<u16>,
@@ -49,6 +57,10 @@ impl Hardware {
             blitter: Blitter::new(),
             denise: Denise::new(),
             paula: Paula::default(),
+            disk: DiskController::new(),
+            sprites: Default::default(),
+            mouse: Mouse::default(),
+            keyboard: Keyboard::new(),
             cia_a: Cia::new(),
             cia_b: Cia::new(),
             drive: Drive::new(),
@@ -76,6 +88,34 @@ impl Hardware {
     /// The power LED, which CIA-A turns on with a low level.
     pub fn power_led(&self) -> bool {
         self.cia_a.pins(0) & 2 == 0
+    }
+
+    /// The light on the disk drive.
+    pub fn drive_led(&self) -> bool {
+        self.drive.motor()
+    }
+
+    /// Puts a disk into DF0, or takes it out. Returns the old one.
+    pub fn insert_disk(&mut self, disk: Option<Disk>) -> Option<Disk> {
+        self.drive.insert(disk)
+    }
+
+    pub fn disk(&self) -> Option<&Disk> {
+        self.drive.disk()
+    }
+
+    pub fn disk_mut(&mut self) -> Option<&mut Disk> {
+        self.drive.disk_mut()
+    }
+
+    /// Moves the mouse, in steps of about 1/200 inch.
+    pub fn move_mouse(&mut self, x: i32, y: i32) {
+        self.mouse.move_by(x, y);
+    }
+
+    pub fn set_mouse_buttons(&mut self, left: bool, right: bool) {
+        self.mouse.left = left;
+        self.mouse.right = right;
     }
 
     /// Kickstart appears at address 0 until CIA-A turns the overlay off.
@@ -111,6 +151,12 @@ impl Hardware {
     /// that wants it. Returns whether the slot was left for the CPU.
     fn tick(&mut self, cpu_waiting: bool) -> bool {
         let taken = self.fixed_slot() || self.copper_slot() || self.blitter_slot(cpu_waiting);
+        if self.clock.is_multiple_of(BIT_CLOCKS) && self.drive.motor() {
+            self.disk_bit();
+        }
+        if let Some(byte) = self.keyboard.tick() {
+            self.cia_a.receive(byte);
+        }
         self.denise.draw(self.agnus.v, self.agnus.h, self.agnus.in_window);
         self.clock += 1;
         if self.clock.is_multiple_of(E_CLOCK) {
@@ -141,7 +187,7 @@ impl Hardware {
             self.denise.write_plane(plane, word, self.agnus.h);
             return true;
         }
-        self.agnus.is_refresh()
+        self.agnus.is_refresh() || self.disk_slot() || self.sprite_slot()
     }
 
     fn start_line(&mut self) {
@@ -153,6 +199,7 @@ impl Hardware {
         self.denise.take_frame(&mut self.frame);
         self.frames += 1;
         self.cia_a.tick_tod();
+        self.mouse.start_frame();
         self.copper.jump(0);
         self.paula.intreq |= irq::VERTB;
     }
@@ -189,7 +236,8 @@ impl Hardware {
         let reg = (addr >> 8 & 15) as u8;
         let mut word = 0xffff;
         if addr & 0x1000 == 0 && lanes != Lanes::Upper {
-            self.cia_a.input[0] = 0xc3 | self.drive.status();
+            // Bit 6 is the left mouse button and bit 7 the joystick button.
+            self.cia_a.input[0] = 0x83 | (!self.mouse.left as u8) << 6 | self.drive.status();
             word = word & 0xff00 | self.cia_a.read(reg) as u16;
         }
         if addr & 0x2000 == 0 && lanes != Lanes::Lower {
@@ -202,6 +250,9 @@ impl Hardware {
         let reg = (addr >> 8 & 15) as u8;
         if addr & 0x1000 == 0 && lanes != Lanes::Upper {
             self.cia_a.write(reg, data as u8);
+            if self.cia_a.take_handshake() {
+                self.keyboard.handshake();
+            }
         }
         if addr & 0x2000 == 0 && lanes != Lanes::Lower {
             self.cia_b.write(reg, (data >> 8) as u8);
@@ -264,6 +315,7 @@ impl Bus for Hardware {
         self.drive.set_control(0xff);
         self.agnus.dmacon = 0;
         self.paula = Paula::default();
+        self.disk.set_length(0, 0);
         self.write_custom(0x100, 0);
     }
 }

@@ -2,9 +2,11 @@
 
 pub(crate) mod irq {
     pub const TBE: u16 = 1 << 0;
+    pub const DSKBLK: u16 = 1 << 1;
     pub const PORTS: u16 = 1 << 3;
     pub const VERTB: u16 = 1 << 5;
     pub const BLIT: u16 = 1 << 6;
+    pub const DSKSYN: u16 = 1 << 12;
     pub const EXTER: u16 = 1 << 13;
     pub const MASTER: u16 = 1 << 14;
 }

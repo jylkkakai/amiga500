@@ -27,8 +27,10 @@ The behaviour we chose is covered by `crates/amiga-core/tests/cpu.rs`.
 There is no independent test suite for these before M5. Our own tests follow the
 Hardware Reference Manual.
 
-- Not implemented until M3: disk DMA, sprites, mouse, keyboard. DF0 is always
-  empty.
+- Floppy: only DF0, only ADF images. The motor reaches its speed at once, and
+  there are no weak bits or odd track lengths, so copy protection does not work.
+- The mouse is only tested through the core, not with a real mouse in the window.
+- Caps Lock acts like a normal key, not a latching one as on the Amiga.
 - Not implemented until M4: audio, HAM, extra half-brite, dual playfield,
   collisions.
 - Simplified until M5: the exact pixel at which a register write takes effect,

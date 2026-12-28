@@ -1,7 +1,7 @@
 # amiga500
 
-An Amiga 500 emulator. Early development: it boots Kickstart 1.3 to the
-"insert disk" screen. There are no disks, sound or input yet.
+An Amiga 500 emulator. Early development: it boots Kickstart 1.3 and
+AmigaDOS from ADF disks, with keyboard and mouse. There is no sound yet.
 
 ## Target machine
 
@@ -41,8 +41,12 @@ Without the downloaded data the CPU suite is skipped.
 Put your Kickstart 1.3 ROM at `roms/kick13.rom`, then:
 
 ```sh
-cargo run --release
+cargo run --release -- disks/workbench.adf
 ```
+
+You can also drop an ADF file on the window. Click to give the mouse to the
+Amiga, and press F12 to get it back. Changes to a disk are saved next to it as
+`workbench.changed.adf`; the original file is never written to.
 
 `cargo run --release -- --help` lists the options.
 

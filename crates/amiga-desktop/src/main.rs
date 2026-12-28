@@ -1,5 +1,7 @@
-//! Desktop front end: `amiga-desktop --rom kick13.rom`.
+//! Desktop front end: `amiga-desktop --rom kick13.rom disk.adf`.
 
+mod disk_file;
+mod keys;
 mod picture;
 mod window;
 
@@ -7,17 +9,31 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use amiga_core::Machine;
+use disk_file::DiskFile;
 
 const USAGE: &str = "\
-usage: amiga-desktop [options]
+usage: amiga-desktop [options] [disk.adf]
+
+Changes to a disk are saved next to it, as disk.changed.adf, and used the next
+time. The original file is never written to.
 
   --rom FILE          Kickstart ROM (default: roms/kick13.rom)
+  --write-protect     do not let the Amiga write to the disk
   --screenshot FILE   do not open a window; save the picture as PNG instead
   --frames N          how many frames to run before the screenshot (default: 300)
-  --help              show this text";
+  --help              show this text
+
+In the window:
+  drop an ADF file    insert that disk
+  click               give the mouse to the Amiga
+  F11                 eject the disk
+  F12                 get the mouse back
+  Windows and Menu    left and right Amiga key (or Page Up and Page Down)";
 
 struct Options {
     rom: PathBuf,
+    disk: Option<PathBuf>,
+    write_protect: bool,
     screenshot: Option<PathBuf>,
     frames: u32,
 }
@@ -26,6 +42,8 @@ struct Options {
 fn parse_options() -> Result<Option<Options>, String> {
     let mut options = Options {
         rom: "roms/kick13.rom".into(),
+        disk: None,
+        write_protect: false,
         screenshot: None,
         frames: 300,
     };
@@ -34,13 +52,16 @@ fn parse_options() -> Result<Option<Options>, String> {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
             "--rom" => options.rom = value()?.into(),
+            "--write-protect" => options.write_protect = true,
             "--screenshot" => options.screenshot = Some(value()?.into()),
             "--frames" => {
                 let text = value()?;
                 options.frames = text.parse().map_err(|_| format!("not a number of frames: {text}"))?;
             }
             "--help" | "-h" => return Ok(None),
-            _ => return Err(format!("unknown option {arg}\n\n{USAGE}")),
+            _ if arg.starts_with('-') => return Err(format!("unknown option {arg}\n\n{USAGE}")),
+            _ if options.disk.is_some() => return Err("there is only one disk drive".into()),
+            _ => options.disk = Some(arg.into()),
         }
     }
     Ok(Some(options))
@@ -54,8 +75,12 @@ fn run() -> Result<(), String> {
     let rom = std::fs::read(&options.rom)
         .map_err(|error| format!("cannot read the Kickstart ROM {}: {error}", options.rom.display()))?;
     let mut machine = Machine::new(&rom).map_err(|error| format!("{}: {error}", options.rom.display()))?;
+    let mut drive = DiskFile::new(options.write_protect);
+    if let Some(path) = &options.disk {
+        drive.insert(&mut machine, path)?;
+    }
     let Some(path) = options.screenshot else {
-        return window::run(machine).map_err(|error| error.to_string());
+        return window::run(machine, drive).map_err(|error| error.to_string());
     };
 
     let start = std::time::Instant::now();

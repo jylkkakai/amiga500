@@ -7,6 +7,19 @@ use crate::agnus::{HIRES, LINE_CLOCKS};
 pub const FRAME_WIDTH: usize = LINE_CLOCKS as usize * 4;
 pub const FRAME_HEIGHT: usize = 313;
 
+#[derive(Clone, Copy, Default)]
+struct Sprite {
+    /// Horizontal position in low resolution pixels.
+    x: u16,
+    data: [u16; 2],
+    /// Forms a 15-colour sprite with the one before.
+    attached: bool,
+    /// Set by a write to the data register, cleared by one to the control
+    /// register.
+    armed: bool,
+    shifters: [u16; 2],
+}
+
 pub(crate) struct Denise {
     pub palette: [u16; 32],
     pub bplcon0: u16,
@@ -23,6 +36,9 @@ pub(crate) struct Denise {
     ready: [bool; 2],
     shifters: [u16; 6],
     in_window: bool,
+    sprites: [Sprite; 8],
+    /// False if no sprite can appear on this line, which is most of the time.
+    sprites_busy: bool,
     /// The picture being drawn, as 12-bit colours.
     canvas: Vec<u16>,
 }
@@ -42,6 +58,8 @@ impl Denise {
             ready: [false; 2],
             shifters: [0; 6],
             in_window: false,
+            sprites: Default::default(),
+            sprites_busy: false,
             canvas: vec![0; FRAME_WIDTH * FRAME_HEIGHT],
         }
     }
@@ -54,10 +72,67 @@ impl Denise {
         }
     }
 
+    /// Writes SPRxPOS (0), SPRxCTL (2), SPRxDATA (4) or SPRxDATB (6).
+    pub fn write_sprite(&mut self, number: usize, register: u16, value: u16) {
+        let sprite = &mut self.sprites[number];
+        match register {
+            0 => sprite.x = sprite.x & 1 | (value & 0xff) << 1,
+            2 => {
+                sprite.x = sprite.x & 0x1fe | value & 1;
+                sprite.attached = value & 0x80 != 0;
+                sprite.armed = false;
+            }
+            4 => {
+                sprite.data[0] = value;
+                sprite.armed = true;
+                self.sprites_busy = true;
+            }
+            _ => sprite.data[1] = value,
+        }
+    }
+
+    /// Moves the sprites on by one low resolution pixel. Returns the colour
+    /// number of the front sprite and its pair, unless all are transparent.
+    fn next_sprite_pixel(&mut self, x: u16) -> Option<(usize, u16)> {
+        if !self.sprites_busy {
+            return None;
+        }
+        let mut front = None;
+        for pair in (0..4).rev() {
+            let [even, odd] = [0, 1].map(|n| {
+                let sprite = &mut self.sprites[pair * 2 + n];
+                let bits = sprite.shifters.map(|shifter| (shifter >> 15) as usize);
+                sprite.shifters = sprite.shifters.map(|shifter| shifter << 1);
+                // The image starts one pixel after its position.
+                if sprite.armed && sprite.x == x {
+                    sprite.shifters = sprite.data;
+                }
+                bits[0] | bits[1] << 1
+            });
+            let color = if self.sprites[pair * 2 + 1].attached {
+                match odd << 2 | even {
+                    0 => continue,
+                    value => 16 + value,
+                }
+            } else {
+                match (even, odd) {
+                    (0, 0) => continue,
+                    (0, value) | (value, _) => 16 + pair * 4 + value,
+                }
+            };
+            front = Some((color, pair as u16));
+        }
+        front
+    }
+
     pub fn start_line(&mut self) {
         self.staged = None;
         self.ready = [false; 2];
         self.in_window = false;
+        self.sprites_busy = self
+            .sprites
+            .iter()
+            .any(|sprite| sprite.armed || sprite.shifters != [0; 2]);
     }
 
     /// Copies the finished picture.
@@ -83,8 +158,16 @@ impl Denise {
             let first = self.next_index(planes);
             let second = if hires { self.next_index(planes) } else { first };
             let visible = self.in_window && vertical_window;
+            // Pairs below this number are in front of the picture.
+            let front_pairs = self.bplcon2 >> 3 & 7;
+            let sprite = self.next_sprite_pixel(x);
             for (n, index) in [first, second].into_iter().enumerate() {
-                self.canvas[offset + n] = self.palette[if visible { index } else { 0 }];
+                let color = match sprite {
+                    _ if !visible => 0,
+                    Some((color, pair)) if index == 0 || pair < front_pairs => color,
+                    _ => index,
+                };
+                self.canvas[offset + n] = self.palette[color];
             }
         }
     }

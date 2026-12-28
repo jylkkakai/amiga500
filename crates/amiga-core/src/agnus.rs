@@ -1,6 +1,8 @@
 //! Agnus: beam position, DMA control and bitplane DMA.
 
 pub(crate) mod dma {
+    pub const DISK: u16 = 1 << 4;
+    pub const SPRITES: u16 = 1 << 5;
     pub const BLITTER: u16 = 1 << 6;
     pub const COPPER: u16 = 1 << 7;
     pub const BITPLANES: u16 = 1 << 8;

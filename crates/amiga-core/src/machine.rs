@@ -1,5 +1,6 @@
 //! The complete computer.
 
+use crate::bus::Bus;
 use crate::cpu::Cpu;
 use crate::hardware::Hardware;
 use crate::memory::RomError;
@@ -31,6 +32,20 @@ impl Machine {
         while self.hardware.frames() == frames {
             self.step();
         }
+    }
+
+    /// Presses or releases a key, by its Amiga key code. Control and both Amiga
+    /// keys together reset the computer.
+    pub fn key(&mut self, code: u8, down: bool) {
+        if self.hardware.keyboard.key(code, down) {
+            self.reset();
+        }
+    }
+
+    /// Resets the computer. Memory keeps its contents.
+    pub fn reset(&mut self) {
+        self.hardware.reset_devices();
+        self.cpu.reset(&mut self.hardware);
     }
 
     /// The state of the CPU and its next instruction, for debugging.
