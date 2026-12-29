@@ -95,6 +95,16 @@ impl Channel {
     }
 }
 
+/// Ends the fading of a filter once it is far too quiet for our output. It
+/// would go on to the smallest numbers there are, which are slow to work with.
+fn settle(value: f64) -> f64 {
+    if value.abs() < 1e-60 {
+        0.0
+    } else {
+        value
+    }
+}
+
 /// The analogue part, from the values of the resistors and capacitors.
 #[derive(Clone, Default)]
 struct Filter {
@@ -109,16 +119,16 @@ struct Filter {
 impl Filter {
     fn next(&mut self, input: f64, switchable: bool) -> f64 {
         // 360 ohm and 0.1 uF: 6 dB per octave from 4.4 kHz.
-        self.fixed += 0.117_772_4 * (input - self.fixed);
+        self.fixed = settle(self.fixed + 0.117_772_4 * (input - self.fixed));
         // 12 dB per octave from 3.1 kHz. It always runs, so that switching it
         // on does not click.
         let [x1, x2] = self.inputs;
         let [y1, y2] = self.outputs;
-        let output = B0 * (self.fixed + 2.0 * x1 + x2) - A1 * y1 - A2 * y2;
+        let output = settle(B0 * (self.fixed + 2.0 * x1 + x2) - A1 * y1 - A2 * y2);
         self.inputs = [self.fixed, x1];
         self.outputs = [output, y1];
         let result = if switchable { output } else { self.fixed };
-        self.average += 0.000_141_7 * (result - self.average);
+        self.average = settle(self.average + 0.000_141_7 * (result - self.average));
         result - self.average
     }
 }

@@ -78,6 +78,8 @@ pub(crate) struct Agnus {
     line_enabled: bool,
     /// Clocks that a register write still needs, and its value.
     late: [(u8, u16); 8],
+    /// Clocks until all of them have taken effect.
+    late_clocks: u8,
     /// Register values as bitplane DMA sees them, by [`Late`].
     seen: [u16; 8],
 }
@@ -98,6 +100,7 @@ impl Agnus {
             stopping: false,
             line_enabled: false,
             late: [(0, 0); 8],
+            late_clocks: 0,
             seen: [0; 8],
         }
     }
@@ -109,6 +112,7 @@ impl Agnus {
             self.seen[i] = self.late[i].1;
         }
         self.late[i] = (LATE_CLOCKS[i], value);
+        self.late_clocks = self.late_clocks.max(LATE_CLOCKS[i]);
     }
 
     pub fn dma_enabled(&self, channel: u16) -> bool {
@@ -227,9 +231,7 @@ impl Agnus {
         self.fetch.is_none() && !self.fetch_starts(self.h + 1)
     }
 
-    /// Runs the bitplane sequencer for this slot. Returns the plane (from 0)
-    /// and the address to fetch, if any.
-    pub fn bitplane_slot(&mut self) -> Option<(usize, u32)> {
+    fn finish_writes(&mut self) {
         let mut window_changed = false;
         for (i, (late, seen)) in self.late.iter_mut().zip(&mut self.seen).enumerate() {
             if late.0 > 0 {
@@ -242,6 +244,15 @@ impl Agnus {
         }
         if window_changed {
             self.update_window();
+        }
+    }
+
+    /// Runs the bitplane sequencer for this slot. Returns the plane (from 0)
+    /// and the address to fetch, if any.
+    pub fn bitplane_slot(&mut self) -> Option<(usize, u32)> {
+        if self.late_clocks > 0 {
+            self.late_clocks -= 1;
+            self.finish_writes();
         }
         if self.h == FIRST_FETCH {
             self.line_enabled = true;

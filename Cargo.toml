@@ -10,3 +10,8 @@ repository = "https://github.com/jylkkakai/amiga500"
 
 [profile.test]
 opt-level = 2
+
+# Every clock goes through many small functions, so inlining matters.
+[profile.release]
+lto = "fat"
+codegen-units = 1
