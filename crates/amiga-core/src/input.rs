@@ -2,6 +2,8 @@
 
 use std::collections::VecDeque;
 
+use crate::saved::saved;
+
 /// Fastest movement per frame that software can still follow.
 const MAX_STEP: i32 = 100;
 
@@ -14,6 +16,8 @@ pub(crate) struct Mouse {
     pub left: bool,
     pub right: bool,
 }
+
+saved!(struct Mouse { waiting, counters, left, right });
 
 impl Mouse {
     pub fn move_by(&mut self, x: i32, y: i32) {
@@ -47,6 +51,8 @@ pub struct Joystick {
     pub fire: bool,
 }
 
+saved!(struct Joystick { up, down, left, right, fire });
+
 impl Joystick {
     /// JOY1DAT. The switches appear as if they were a mouse that has moved.
     pub(crate) fn joydat(&self) -> u16 {
@@ -78,6 +84,8 @@ pub(crate) struct Keyboard {
     sent: bool,
     timer: u32,
 }
+
+saved!(struct Keyboard { queue, down, sent, timer });
 
 impl Keyboard {
     pub fn new() -> Keyboard {

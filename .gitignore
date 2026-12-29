@@ -13,3 +13,5 @@
 *.dms
 *.ipf
 *.hdf
+# Saved states hold memory and the disk
+*.state

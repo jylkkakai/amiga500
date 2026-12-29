@@ -2,6 +2,8 @@
 
 use super::decode::{Alu, Shift, Size};
 
+use crate::saved::saved;
+
 /// The condition code register.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags {
@@ -11,6 +13,8 @@ pub struct Flags {
     pub v: bool,
     pub c: bool,
 }
+
+saved!(struct Flags { x, n, z, v, c });
 
 impl Flags {
     pub fn to_bits(self) -> u16 {

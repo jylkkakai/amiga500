@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use crate::agnus::{HIRES, LINE_CLOCKS};
+use crate::saved::saved;
 
 /// A full frame including the parts a monitor hides, in high resolution
 /// pixels. Every line is stored once.
@@ -66,6 +67,8 @@ struct Sprite {
     shifters: [u16; 2],
 }
 
+saved!(struct Sprite { x, data, attached, armed, shifters });
+
 #[derive(Clone)]
 pub(crate) struct Denise {
     pub palette: [u16; 32],
@@ -114,6 +117,12 @@ pub(crate) struct Denise {
     /// The picture being drawn, as 12-bit colours.
     canvas: Vec<u16>,
 }
+
+saved!(struct Denise {
+    palette, bplcon0, bplcon1, bplcon2, diwstrt, diwstop, bpl_data, staged, latched, ready, pixels,
+    in_window, held, clxcon, collisions, sprites, late_write, next_planes, next_hires, planes,
+    hires, sprites_shown, show_sprites, events, writes_waiting, sprites_moving, canvas,
+});
 
 impl Denise {
     pub fn new() -> Denise {

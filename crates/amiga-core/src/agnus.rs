@@ -1,5 +1,7 @@
 //! Agnus: beam position, DMA control and bitplane DMA.
 
+use crate::saved::saved;
+
 pub(crate) mod dma {
     /// The first of the four sound channels.
     pub const AUDIO0: u16 = 1 << 0;
@@ -83,6 +85,11 @@ pub(crate) struct Agnus {
     /// Register values as bitplane DMA sees them, by [`Late`].
     seen: [u16; 8],
 }
+
+saved!(struct Agnus {
+    v, h, long_frame, last_frame_long, dmacon, sprite_dma, bplcon0, bpl_pointers, in_window, fetch,
+    stopping, line_enabled, late, late_clocks, seen,
+});
 
 impl Agnus {
     pub fn new() -> Agnus {

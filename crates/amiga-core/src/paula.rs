@@ -1,5 +1,7 @@
 //! Paula's interrupt controller.
 
+use crate::saved::saved;
+
 pub(crate) mod irq {
     pub const TBE: u16 = 1 << 0;
     pub const DSKBLK: u16 = 1 << 1;
@@ -22,6 +24,8 @@ pub(crate) struct Paula {
     pub intreq: u16,
     pub adkcon: u16,
 }
+
+saved!(struct Paula { intena, intreq, adkcon });
 
 /// Registers whose bit 15 says whether the other bits are set or cleared.
 pub(crate) fn set_clear(register: &mut u16, value: u16) {

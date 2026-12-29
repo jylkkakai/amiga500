@@ -9,7 +9,7 @@ from ADF images and plays common OCS games with sound.
 drive (DF0).
 
 **Out of scope for now:** AGA and ECS, 68020 and later, hard disks, NTSC,
-copy-protected disk formats (IPF), save states.
+copy-protected disk formats (IPF).
 
 ## Architecture
 
@@ -175,7 +175,7 @@ long blit without priority next to a busy CPU, and most others draw lines.
 
 ### Later ideas
 
-Browser version through WebAssembly, save states, a visual debugger, IPF disks,
+Browser version through WebAssembly, a visual debugger, IPF disks,
 ECS.
 
 ## Testing and verification

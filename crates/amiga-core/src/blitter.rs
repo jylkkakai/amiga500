@@ -1,6 +1,7 @@
 //! The Blitter: copies, combines and fills blocks of memory and draws lines.
 
 use crate::agnus::{dma, LINE_CLOCKS};
+use crate::saved::saved;
 use crate::Hardware;
 
 const USE_A: u16 = 0x800;
@@ -113,6 +114,12 @@ pub(crate) struct Blitter {
     /// Slots in a row that the CPU has been waiting.
     cpu_waits: u8,
 }
+
+saved!(struct Blitter {
+    con0, con1, first_mask, last_mask, pointers, modulos, data, busy, busy_for_copper, zero, width,
+    height, column, row, slot, delay, interrupt_delay, working, finishing, previous, b_shifted,
+    fill_carry, pending, dot_drawn, cpu_waits,
+});
 
 fn shift(previous: u16, word: u16, count: u16, descending: bool) -> u16 {
     if descending {

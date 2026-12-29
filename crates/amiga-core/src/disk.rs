@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::saved::saved;
+
 const SECTOR: usize = 512;
 const SECTORS: usize = 11;
 const TRACK: usize = SECTOR * SECTORS;
@@ -39,6 +41,8 @@ pub struct Disk {
     changed: bool,
 }
 
+saved!(struct Disk { sectors, tracks, write_protected, changed });
+
 impl Disk {
     pub fn from_adf(adf: &[u8]) -> Result<Disk, DiskError> {
         if adf.len() != ADF_SIZE {
@@ -50,6 +54,11 @@ impl Disk {
             write_protected: false,
             changed: false,
         })
+    }
+
+    /// An empty disk as AmigaDOS formats it.
+    pub fn formatted(name: &str) -> Disk {
+        Disk::from_adf(&format(name)).expect("the size is right")
     }
 
     /// The contents as an ADF image, including everything written so far.
@@ -97,6 +106,44 @@ impl Disk {
             }
         }
     }
+}
+
+/// The old file system: a root block in the middle of the disk, and next to it
+/// a bitmap of the free blocks.
+fn format(name: &str) -> Vec<u8> {
+    const ROOT: usize = 880;
+    const BITMAP: usize = ROOT + 1;
+    let mut adf = vec![0; ADF_SIZE];
+    let mut put = |block: usize, offset: usize, value: u32| {
+        adf[block * SECTOR + offset..][..4].copy_from_slice(&value.to_be_bytes());
+    };
+    put(0, 0, u32::from_be_bytes(*b"DOS\0"));
+    put(ROOT, 0, 2);
+    // The size of the hash table, which is still empty.
+    put(ROOT, 12, 72);
+    // The bitmap is valid and is here.
+    put(ROOT, 312, u32::MAX);
+    put(ROOT, 316, BITMAP as u32);
+    put(ROOT, 508, 1);
+    // A set bit is a free block. The two boot blocks have no bit.
+    let mut free = [0u32; SECTOR / 4];
+    for block in (2..ADF_SIZE / SECTOR).filter(|&block| block != ROOT && block != BITMAP) {
+        free[1 + (block - 2) / 32] |= 1 << ((block - 2) % 32);
+    }
+    for (i, bits) in free.into_iter().enumerate() {
+        put(BITMAP, i * 4, bits);
+    }
+    let name = &name.as_bytes()[..name.len().min(30)];
+    let place = &mut adf[ROOT * SECTOR + 432..];
+    place[0] = name.len() as u8;
+    place[1..][..name.len()].copy_from_slice(name);
+    // All longs of a block add up to zero.
+    for (block, offset) in [(ROOT, 20), (BITMAP, 0)] {
+        let block = &mut adf[block * SECTOR..][..SECTOR];
+        let sum = block.chunks(4).map(long).fold(0, u32::wrapping_add);
+        block[offset..][..4].copy_from_slice(&sum.wrapping_neg().to_be_bytes());
+    }
+    adf
 }
 
 fn long(bytes: &[u8]) -> u32 {

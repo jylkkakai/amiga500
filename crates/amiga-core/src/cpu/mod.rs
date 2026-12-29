@@ -14,6 +14,7 @@ mod execute;
 pub use alu::Flags;
 
 use crate::bus::Bus;
+use crate::saved::saved;
 use decode::{decode, Size};
 
 /// What the CPU is doing between instructions.
@@ -25,6 +26,14 @@ pub enum State {
     /// After a double fault, until reset.
     Halted,
 }
+
+saved!(
+    enum State {
+        Running,
+        Stopped,
+        Halted,
+    }
+);
 
 /// An access to an odd address, which ends the instruction early.
 #[derive(Clone, Copy, Debug)]
@@ -65,6 +74,11 @@ pub struct Cpu {
     nmi_pending: bool,
     trace_pending: bool,
 }
+
+saved!(struct Cpu {
+    d, a, other_sp, pc, prefetch, flags, trace, supervisor, interrupt_mask, state, opcode, fault_pc,
+    sampled_level, previous_level, nmi_pending, trace_pending,
+});
 
 impl Default for Cpu {
     fn default() -> Self {

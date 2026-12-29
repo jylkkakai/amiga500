@@ -1,5 +1,7 @@
 //! 8520 Complex Interface Adapter. An A500 has two.
 
+use crate::saved::saved;
+
 const ICR_TIMER_A: u8 = 1;
 const ICR_TIMER_B: u8 = 2;
 const ICR_ALARM: u8 = 4;
@@ -19,6 +21,8 @@ struct Timer {
     latch: u16,
     control: u8,
 }
+
+saved!(struct Timer { counter, latch, control });
 
 impl Timer {
     fn new() -> Timer {
@@ -88,6 +92,11 @@ pub(crate) struct Cia {
     icr_data: u8,
     icr_mask: u8,
 }
+
+saved!(struct Cia {
+    port, direction, input, timer_a, timer_b, tod, tod_latch, tod_stopped, alarm, serial, handshake,
+    icr_data, icr_mask,
+});
 
 impl Cia {
     pub fn new() -> Cia {

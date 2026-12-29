@@ -244,10 +244,11 @@ fn double_click(machine: &mut Machine) {
     }
 }
 
-/// Needs the original disk, version 34.20, as `disks/workbench13.adf`.
+/// Needs the original disk, version 34.20, as
+/// `disks/Workbench 1.3/workbench13.adf`.
 #[test]
 fn workbench_starts_a_program() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../disks/workbench13.adf");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../disks/Workbench 1.3/workbench13.adf");
     let Ok(adf) = std::fs::read(&path) else {
         eprintln!("SKIPPED: no Workbench disk at {}", path.display());
         return;

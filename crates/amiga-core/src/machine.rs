@@ -4,12 +4,15 @@ use crate::bus::Bus;
 use crate::cpu::Cpu;
 use crate::hardware::Hardware;
 use crate::memory::RomError;
+use crate::saved::{pack, saved, unpack, StateError};
 
 #[derive(Clone)]
 pub struct Machine {
     pub cpu: Cpu,
     pub hardware: Hardware,
 }
+
+saved!(struct Machine { cpu, hardware });
 
 impl Machine {
     /// Turns on an Amiga 500 with the given Kickstart ROM.
@@ -47,6 +50,20 @@ impl Machine {
     pub fn reset(&mut self) {
         self.hardware.reset_devices();
         self.cpu.reset(&mut self.hardware);
+    }
+
+    /// Everything about the machine at this moment, except for the ROM. This
+    /// includes the disk in the drive.
+    pub fn save_state(&self) -> Vec<u8> {
+        pack(self, self.hardware.memory.rom_hash())
+    }
+
+    /// Goes back to a saved moment. After an error nothing has changed.
+    pub fn load_state(&mut self, state: &[u8]) -> Result<(), StateError> {
+        let mut machine: Machine = unpack(state, self.hardware.memory.rom_hash())?;
+        machine.hardware.memory.take_rom(&mut self.hardware.memory);
+        *self = machine;
+        Ok(())
     }
 
     /// The state of the CPU and its next instruction, for debugging.

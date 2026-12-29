@@ -1,6 +1,7 @@
 //! The serial port. Nothing is connected, so it only sends.
 
 use crate::paula::irq;
+use crate::saved::saved;
 use crate::Hardware;
 
 /// Bits of SERDATR.
@@ -21,6 +22,8 @@ pub(crate) struct Serial {
     /// Asks for an interrupt in the next clock.
     interrupt: bool,
 }
+
+saved!(struct Serial { period, buffer, shifter, interrupt });
 
 impl Serial {
     pub fn status(&self) -> u16 {

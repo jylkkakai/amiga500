@@ -19,7 +19,7 @@ const USAGE: &str = "\
 usage: amiga-desktop [options] [disk.adf]
 
 Changes to a disk are saved next to it, as disk.changed.adf, and used the next
-time. The original file is never written to.
+time. The original file is never written to. States are saved as disk.state.
 
   --rom FILE          Kickstart ROM (default: roms/kick13.rom)
   --write-protect     do not let the Amiga write to the disk
@@ -36,6 +36,8 @@ In the window:
   click               give the mouse to the Amiga
   F11                 eject the disk
   F12                 get the mouse back
+  F12+S, F12+L        save the state of the game, or go back to it
+  F12+D               insert a save disk, which is made the first time
   Windows and Menu    left and right Amiga key (or Page Up and Page Down)";
 
 struct Options {

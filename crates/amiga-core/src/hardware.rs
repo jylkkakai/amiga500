@@ -13,6 +13,7 @@ use crate::drive::Drive;
 use crate::input::{Joystick, Keyboard, Mouse};
 use crate::memory::{Memory, RomError};
 use crate::paula::{irq, Paula};
+use crate::saved::saved;
 use crate::serial::Serial;
 use crate::sprites::{SpriteDma, LAST_SPRITE_SLOT, NEXT_LINE};
 
@@ -73,6 +74,12 @@ pub struct Hardware {
     sound: Vec<[f32; 2]>,
     frames: u64,
 }
+
+saved!(struct Hardware {
+    memory, agnus, copper, blitter, denise, paula, audio, serial, disk, sprites, mouse, joystick,
+    keyboard, cia_a, cia_b, drive, next_disk, clock, pointer_write, undrawn, last_h,
+    interrupt_levels, frame, sound, frames,
+});
 
 impl Hardware {
     pub(crate) fn new(rom: &[u8]) -> Result<Hardware, RomError> {
@@ -160,8 +167,10 @@ impl Hardware {
         self.drive.disk()
     }
 
+    /// The disk in the drive, or else the one that goes in soon.
     pub fn disk_mut(&mut self) -> Option<&mut Disk> {
-        self.drive.disk_mut()
+        let next = self.next_disk.as_mut().map(|(disk, _)| disk);
+        self.drive.disk_mut().or(next)
     }
 
     /// Moves the mouse, in steps of about 1/200 inch.

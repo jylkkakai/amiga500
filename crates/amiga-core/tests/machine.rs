@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use amiga_core::{Bus, Disk, FunctionCode, Joystick, Lanes, Machine, ADF_SIZE, AUDIO_RATE, FRAME_START, FRAME_WIDTH};
+use amiga_core::{
+    Bus, Disk, FunctionCode, Joystick, Lanes, Machine, StateError, ADF_SIZE, AUDIO_RATE, FRAME_START, FRAME_WIDTH,
+};
 
 const CUSTOM: u32 = 0xdf_f000;
 const DMACONR: u32 = 0x002;
@@ -1454,4 +1456,48 @@ fn written_bitplane_data_shows_below_the_window() {
     let lines: Vec<_> = machine.hardware.frame().chunks(FRAME_WIDTH).collect();
     let lit = |line: usize| lines[line].iter().filter(|&&color| color == 0xfff).count();
     assert_eq!((lit(0x7f), lit(0x80), lit(0x81)), (0, 32, 0));
+}
+
+#[test]
+fn a_saved_state_goes_on_in_the_same_way() {
+    // Counts in chip RAM, and shows the count as the background colour.
+    let program = [0x5279, 0x0000, 0x2000, 0x33f9, 0x0000, 0x2000, 0x00df, 0xf180, 0x60ee];
+    let mut original = machine(&program);
+    original.hardware.insert_disk(Some(Disk::formatted("Test")));
+    original.key(0x20, true);
+    for _ in 0..1000 {
+        original.step();
+    }
+    let state = original.save_state();
+    let mut copy = machine(&program);
+    copy.load_state(&state).unwrap();
+    assert!(copy.save_state() == state);
+    for _ in 0..3 {
+        original.run_frame();
+        copy.run_frame();
+    }
+    assert!(copy.hardware.frame() == original.hardware.frame());
+    assert!(copy.save_state() == original.save_state());
+    assert!(copy.save_state() != state);
+}
+
+#[test]
+fn unusable_states_change_nothing() {
+    let mut target = machine(&[FOREVER]);
+    let state = target.save_state();
+    target.run_frame();
+    let before = target.save_state();
+    let mut damaged = state.clone();
+    damaged[5000] ^= 1;
+    let other = machine(&[0x4e71, FOREVER]).save_state();
+    for (state, error) in [
+        (&b"Something else"[..], StateError::NotAState),
+        (&damaged, StateError::Damaged),
+        (&state[..state.len() - 1], StateError::Damaged),
+        (&other, StateError::OtherRom),
+    ] {
+        assert_eq!(target.load_state(state), Err(error));
+    }
+    assert!(target.save_state() == before);
+    assert_eq!(target.load_state(&state), Ok(()));
 }

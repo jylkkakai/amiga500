@@ -1,6 +1,7 @@
 //! Sprite DMA. Denise draws the sprites.
 
 use crate::agnus::{dma, LINE_CLOCKS};
+use crate::saved::saved;
 use crate::Hardware;
 
 const FIRST_SLOT: u16 = 0x15;
@@ -27,6 +28,8 @@ pub(crate) struct SpriteDma {
     /// SPRxCTL was written in the clock before that is decided.
     just_written: bool,
 }
+
+saved!(struct SpriteDma { pointer, start, stop, active, control, just_written });
 
 impl SpriteDma {
     pub fn set_position(&mut self, value: u16, v: u16) {

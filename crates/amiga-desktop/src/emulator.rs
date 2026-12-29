@@ -15,6 +15,8 @@ use crate::sound::Sound;
 
 /// After a longer pause than this, the lost time is not caught up.
 const MAX_DELAY: Duration = Duration::from_millis(100);
+/// How long a message stays in the title.
+const NOTICE_TIME: Duration = Duration::from_secs(4);
 
 /// What the user does.
 pub enum Command {
@@ -24,7 +26,10 @@ pub enum Command {
     Joystick(Joystick),
     Insert(PathBuf),
     NextDisk,
+    SaveDisk,
     Eject,
+    SaveState,
+    LoadState,
 }
 
 /// What the window shows.
@@ -58,6 +63,7 @@ impl Emulator {
                 // A sound stream has to stay on the thread that opened it.
                 sound: if sound { open_sound() } else { None },
                 screen: shared,
+                notice_end: None,
             };
             worker.run(received)
         });
@@ -96,6 +102,8 @@ struct Worker {
     drive: DiskFile,
     sound: Option<Sound>,
     screen: Arc<Mutex<Screen>>,
+    /// When the title shows the disk again.
+    notice_end: Option<Instant>,
 }
 
 impl Worker {
@@ -129,6 +137,9 @@ impl Worker {
                 self.report(Err(message));
             }
         }
+        if self.notice_end.is_some_and(|end| Instant::now() >= end) {
+            self.report(Ok(()));
+        }
         let mut screen = self.screen.lock().unwrap();
         screen.picture.update(&self.machine.hardware);
         screen.frames += 1;
@@ -149,15 +160,46 @@ impl Worker {
                 let result = self.drive.next_disk(&mut self.machine);
                 self.report(result);
             }
+            Command::SaveDisk => {
+                let result = self.drive.insert_save_disk(&mut self.machine);
+                self.report(result);
+            }
             Command::Eject => {
                 let result = self.drive.eject(&mut self.machine);
                 self.report(result);
             }
+            Command::SaveState => match self.drive.save_state(&mut self.machine) {
+                Ok(()) => self.notice("state saved"),
+                error => self.report(error),
+            },
+            Command::LoadState => match self.drive.load_state(&mut self.machine) {
+                Ok(()) => {
+                    self.release_input();
+                    self.notice("state loaded");
+                }
+                error => self.report(error),
+            },
         }
     }
 
-    /// Shows the disk, or a problem that is no reason to stop.
-    fn report(&self, result: Result<(), String>) {
+    /// Nobody holds the keys any more that were down in a saved state.
+    fn release_input(&mut self) {
+        for key in 0..0x80 {
+            self.machine.key(key, false);
+        }
+        self.machine.hardware.set_joystick(Joystick::default());
+        self.machine.hardware.set_mouse_buttons(false, false);
+    }
+
+    /// Shows a message for a moment.
+    fn notice(&mut self, message: &str) {
+        self.screen.lock().unwrap().status = message.into();
+        self.notice_end = Some(Instant::now() + NOTICE_TIME);
+    }
+
+    /// Shows the disk, or for a moment a problem that is no reason to stop.
+    fn report(&mut self, result: Result<(), String>) {
+        self.notice_end = result.is_err().then(|| Instant::now() + NOTICE_TIME);
         self.screen.lock().unwrap().status = match result {
             Ok(()) => self.drive.status(),
             Err(message) => {

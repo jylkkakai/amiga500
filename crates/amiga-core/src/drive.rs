@@ -1,6 +1,7 @@
 //! Floppy drive DF0.
 
 use crate::disk::{Disk, MFM_BITS};
+use crate::saved::saved;
 
 // CIA-B port B. All signals are active low.
 const MOTOR: u8 = 0x80;
@@ -27,6 +28,8 @@ pub(crate) struct Drive {
     /// The disk has been removed since the head last moved with a disk in.
     disk_changed: bool,
 }
+
+saved!(struct Drive { disk, control, motor, cylinder, position, disk_changed });
 
 impl Drive {
     pub fn new() -> Drive {

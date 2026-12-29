@@ -41,16 +41,27 @@ Without the downloaded data the CPU suite is skipped.
 Put your Kickstart 1.3 ROM at `roms/kick13.rom`, then:
 
 ```sh
-cargo run --release -- disks/workbench.adf
+cargo run --release -- "disks/Workbench 1.3/workbench13.adf"
 ```
 
 You can also drop an ADF file on the window. Click to give the mouse to the
-Amiga, and press F12 to get it back; `--mouse-speed` changes its speed. Changes to a disk are saved next to it as
-`workbench.changed.adf`; the original file is never written to.
+Amiga, and press F12 to get it back; `--mouse-speed` changes its speed. Changes to a disk
+are saved next to it as `workbench13.changed.adf`; the original file is never
+written to.
 
 The arrow keys and the right Ctrl key are also the joystick. If a program has
 several disks named `Game A.adf`, `Game B.adf` and so on, start with the first and
 press End for the next one. It goes in after three seconds.
+
+Two ways to save a game, besides its own:
+
+- Hold F12 and press S to save the state of the whole computer, as `Game A.state`
+  next to the disk, and F12 with L to go back to it. There is one state per game,
+  and a new version of the emulator may not be able to read old ones. Loading
+  does not undo what was written on the disk in the meantime.
+- F12 with D inserts `Game save disk.adf`, for games that want a disk of their own
+  to save on. The first time, this makes an empty formatted disk. End goes back to
+  the disks of the game.
 
 On Linux, building needs the ALSA headers (`libasound2-dev`).
 

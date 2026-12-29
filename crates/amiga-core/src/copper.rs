@@ -2,6 +2,7 @@
 //! the beam.
 
 use crate::agnus::dma;
+use crate::saved::saved;
 use crate::Hardware;
 
 /// The Copper gets every other slot, but never this one.
@@ -36,6 +37,22 @@ enum State {
     Stopped,
 }
 
+saved!(
+    enum State {
+        Jump,
+        OwnJumpFirst,
+        OwnJumpSecond,
+        Fetch,
+        FetchAfterSkip,
+        Operand,
+        PrepareWait,
+        PrepareSkip,
+        Wait,
+        Skip,
+        Stopped,
+    }
+);
+
 #[derive(Clone)]
 pub(crate) struct Copper {
     pub locations: [u32; 2],
@@ -54,6 +71,10 @@ pub(crate) struct Copper {
     /// Waits for a line that does not come before the end of this one.
     asleep: bool,
 }
+
+saved!(struct Copper {
+    locations, danger, pc, list, ir, state, skip_next, late, after_late, asleep,
+});
 
 impl Copper {
     pub fn new() -> Copper {

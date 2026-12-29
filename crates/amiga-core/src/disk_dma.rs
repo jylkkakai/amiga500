@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 
 use crate::agnus::dma;
 use crate::paula::irq;
+use crate::saved::saved;
 use crate::Hardware;
 
 /// Colour clocks per bit on the disk.
@@ -24,6 +25,14 @@ enum Mode {
     Write,
 }
 
+saved!(
+    enum Mode {
+        Off,
+        Read,
+        Write,
+    }
+);
+
 #[derive(Clone)]
 pub(crate) struct DiskController {
     pub pointer: u32,
@@ -40,6 +49,10 @@ pub(crate) struct DiskController {
     byte: u8,
     byte_ready: bool,
 }
+
+saved!(struct DiskController {
+    pointer, sync, length, mode, remaining, synced, fifo, shifter, bits, byte, byte_ready,
+});
 
 impl DiskController {
     pub fn new() -> DiskController {

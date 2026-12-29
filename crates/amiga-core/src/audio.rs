@@ -2,6 +2,7 @@
 
 use crate::agnus::dma;
 use crate::paula::{irq, set_clear};
+use crate::saved::saved;
 use crate::Hardware;
 
 /// Colour clocks per sample of our output.
@@ -27,6 +28,16 @@ enum State {
     Lower,
 }
 
+saved!(
+    enum State {
+        Idle,
+        First,
+        Second,
+        Upper,
+        Lower,
+    }
+);
+
 #[derive(Clone, Default)]
 struct Channel {
     /// Registers.
@@ -50,6 +61,11 @@ struct Channel {
     request: bool,
     granted: bool,
 }
+
+saved!(struct Channel {
+    location, length, period, volume, data, state, dma_on, pointer, words_left, clocks_left, word,
+    interrupt_next, request, granted,
+});
 
 impl Channel {
     fn load_period(&mut self) {
@@ -116,6 +132,8 @@ struct Filter {
     average: f64,
 }
 
+saved!(struct Filter { fixed, inputs, outputs, average });
+
 impl Filter {
     fn next(&mut self, input: f64, switchable: bool) -> f64 {
         // 360 ohm and 0.1 uF: 6 dB per octave from 4.4 kHz.
@@ -151,6 +169,8 @@ pub(crate) struct Audio {
     filters: [Filter; 2],
     samples: Vec<[f32; 2]>,
 }
+
+saved!(struct Audio { channels, sums, levels, clocks, elapsed, next_event, filters, samples });
 
 impl Audio {
     /// Hands over the sound since the last call.

@@ -23,6 +23,14 @@ const POLL: Duration = Duration::from_millis(4);
 
 type Screen = Surface<Rc<Window>, Rc<Window>>;
 
+#[derive(Clone, Copy, PartialEq)]
+enum F12 {
+    Up,
+    Down,
+    /// Another key was pressed with it.
+    Used,
+}
+
 struct App {
     emulator: Emulator,
     /// The picture and the title that the window has now.
@@ -30,6 +38,9 @@ struct App {
     title: String,
     keys_down: Vec<KeyCode>,
     joystick: Joystick,
+    /// While F12 is down, other keys are commands. On its own it releases the
+    /// mouse, when it goes up.
+    f12: F12,
     /// The mouse belongs to the Amiga.
     captured: bool,
     buttons: [bool; 2],
@@ -48,6 +59,7 @@ pub fn run(emulator: Emulator, mouse_speed: f64) -> Result<(), Box<dyn Error>> {
         title: String::new(),
         keys_down: Vec::new(),
         joystick: Joystick::default(),
+        f12: F12::Up,
         captured: false,
         buttons: [false; 2],
         mouse_speed,
@@ -191,11 +203,27 @@ impl App {
         } else {
             self.keys_down.retain(|&other| other != code);
         }
+        if code == KeyCode::F12 {
+            if !down && self.f12 == F12::Down {
+                self.capture_mouse(false);
+            }
+            self.f12 = if down { F12::Down } else { F12::Up };
+            return;
+        }
+        if down && self.f12 != F12::Up {
+            self.f12 = F12::Used;
+            match code {
+                KeyCode::KeyS => self.emulator.send(Command::SaveState),
+                KeyCode::KeyL => self.emulator.send(Command::LoadState),
+                KeyCode::KeyD => self.emulator.send(Command::SaveDisk),
+                _ => {}
+            }
+            return;
+        }
         self.joystick_key(code, down);
         match code {
             KeyCode::End if down => self.emulator.send(Command::NextDisk),
             KeyCode::F11 if down => self.emulator.send(Command::Eject),
-            KeyCode::F12 if down => self.capture_mouse(false),
             _ => {
                 let Some(key) = amiga_key(code) else { return };
                 // Two keys can stand for the same Amiga key.
@@ -211,6 +239,7 @@ impl App {
         for key in keys.into_iter().filter_map(amiga_key) {
             self.emulator.send(Command::Key(key, false));
         }
+        self.f12 = F12::Up;
         self.joystick = Joystick::default();
         self.emulator.send(Command::Joystick(self.joystick));
         if self.captured {

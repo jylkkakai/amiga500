@@ -20,6 +20,7 @@ mod input;
 mod machine;
 mod memory;
 mod paula;
+mod saved;
 mod serial;
 mod sprites;
 
@@ -32,3 +33,4 @@ pub use hardware::Hardware;
 pub use input::Joystick;
 pub use machine::Machine;
 pub use memory::RomError;
+pub use saved::StateError;
