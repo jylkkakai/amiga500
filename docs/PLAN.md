@@ -134,35 +134,35 @@ Turrican II.
 
 - [ ] Exact DMA slot allocation, including Blitter priority ("Blitter nasty")
 - [x] Copper `WAIT` and `SKIP` timing
-- [ ] Register changes in the middle of a scanline
+- [x] Register changes in the middle of a scanline
 - [ ] CIA timing relative to the CPU
 - [ ] Work through vAmigaTS, one chip at a time
 
 **Done when:** open-ended. Progress is measured as the number of vAmigaTS tests
 that match their reference images exactly.
 
-| Group | Before M5 | After Copper and Blitter work | After sprite work |
-|---|---|---|---|
-| Agnus/Copper | 8 | 57 | 57 of 109 |
-| Agnus/DDF | 0 | 13 | 13 of 62 |
-| Agnus/DIW | 4 | 17 | 17 of 31 |
-| Agnus/Registers | 1 | 36 | 55 of 123 |
-| Denise/DIW | 2 | 6 | 7 of 15 |
-| Denise/Misc and Modes | 0 | 0 | 1 of 5 |
-| Denise/Sprites | 10 | 22 | 74 of 102 |
-| Mainboard/UART | 0 | 6 | 6 of 22 |
-| Paula/Interrupts | 3 | 27 | 27 of 82 |
-| All with a reference for the original chips | 28 | 184 | 257 of 551 |
+| Group | Before M5 | After Copper and Blitter work | After sprite work | After display timing |
+|---|---|---|---|---|
+| Agnus/Copper | 8 | 57 | 57 | 62 of 109 |
+| Agnus/DDF | 0 | 13 | 13 | 62 of 62 |
+| Agnus/DIW | 4 | 17 | 17 | 28 of 31 |
+| Agnus/Registers | 1 | 36 | 55 | 97 of 123 |
+| Denise/DIW | 2 | 6 | 7 | 15 of 15 |
+| Denise/Misc and Modes | 0 | 0 | 1 | 2 of 5 |
+| Denise/Sprites | 10 | 22 | 74 | 87 of 102 |
+| Mainboard/UART | 0 | 6 | 6 | 6 of 22 |
+| Paula/Interrupts | 3 | 27 | 27 | 27 of 82 |
+| All with a reference for the original chips | 28 | 184 | 257 | 386 of 551 |
 
-Of the 73 tests gained in the last step, 21 are no change in the emulator: older
+21 of the tests gained with the sprites are no change in the emulator: older
 reference pictures show the two darkest colour levels as black, and the
 comparison now allows for that.
 
 Run them with `scripts/fetch-vamigats.sh` (2.8 GB) and
 `cargo run --release --example vamigats -- --list`. The option `--ecs` adds tests
 that only have a reference made with the later ECS chips. Those are counted
-separately. Of the 250 Blitter tests, which are all of that kind, 70 match (8
-before M5, 48 after the first round of work). Most of the others differ only in
+separately. Of the 250 Blitter tests, which are all of that kind, 87 match (8
+before M5). Most of the others differ only in
 rows $20 to $30, where the test program synchronises itself with the beam.
 
 ### Later ideas

@@ -61,7 +61,7 @@ pub struct Hardware {
     /// A write to a bitplane or sprite pointer in the last colour clock.
     pub(crate) pointer_write: Option<(u16, u16)>,
     /// The last colour clock, whose pixels are not drawn yet.
-    undrawn: Option<(u16, u16, bool)>,
+    undrawn: Option<(u16, u16)>,
     /// The interrupt level after each of the last eight colour clocks, four bits
     /// each, the latest lowest.
     interrupt_levels: u32,
@@ -217,7 +217,7 @@ impl Hardware {
         if let Some(byte) = self.keyboard.tick() {
             self.cia_a.receive(byte);
         }
-        self.undrawn = Some((self.agnus.v, self.agnus.h, self.agnus.in_window));
+        self.undrawn = Some((self.agnus.v, self.agnus.h));
         self.clock += 1;
         if self.clock.is_multiple_of(E_CLOCK) {
             self.cia_a.tick();
@@ -244,8 +244,8 @@ impl Hardware {
     /// Draws the pixels of the last colour clock. This comes late because they
     /// already show what the CPU writes at its end.
     fn draw(&mut self) {
-        if let Some((v, h, in_window)) = self.undrawn.take() {
-            self.denise.draw(v, h, in_window);
+        if let Some((v, h)) = self.undrawn.take() {
+            self.denise.draw(v, h);
         }
     }
 

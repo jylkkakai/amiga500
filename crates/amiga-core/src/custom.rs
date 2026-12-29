@@ -1,6 +1,6 @@
 //! The custom chip registers at $DFF000.
 
-use crate::agnus::dma;
+use crate::agnus::{dma, Late};
 use crate::blitter::{A, B, C, D};
 use crate::paula::{irq, set_clear};
 use crate::Hardware;
@@ -102,20 +102,19 @@ impl Hardware {
             0x088 => self.copper.jump(0),
             0x08a => self.copper.jump(1),
             0x08e => {
-                self.agnus.diwstrt = value;
-                self.denise.diwstrt = value;
-                self.agnus.update_window();
+                self.denise.write_late(reg, value);
+                self.agnus.write_late(Late::DiwStart, value);
             }
             0x090 => {
-                self.agnus.diwstop = value;
-                self.denise.diwstop = value;
-                self.agnus.update_window();
+                self.denise.write_late(reg, value);
+                self.agnus.write_late(Late::DiwStop, value);
             }
-            0x092 => self.agnus.ddfstrt = value,
-            0x094 => self.agnus.ddfstop = value,
+            0x092 => self.agnus.write_late(Late::DdfStart, value),
+            0x094 => self.agnus.write_late(Late::DdfStop, value),
             0x096 => {
                 set_clear(&mut self.agnus.dmacon, value);
                 self.agnus.dmacon &= 0x07ff;
+                self.agnus.write_late(Late::Dmacon, self.agnus.dmacon);
                 self.update_audio_dma();
             }
             0x098 => self.denise.clxcon = value,
@@ -129,12 +128,13 @@ impl Hardware {
             0x0e0..=0x0f6 | 0x120..=0x13e => self.pointer_write = Some((reg, value)),
             0x100 => {
                 self.agnus.bplcon0 = value;
-                self.denise.bplcon0 = value;
+                self.agnus.write_late(Late::Bplcon0, value);
+                self.denise.write_bplcon0(value);
             }
             0x102 => self.denise.bplcon1 = value,
             0x104 => self.denise.bplcon2 = value,
-            0x108 => self.agnus.bpl_modulos[0] = value as i16 & !1,
-            0x10a => self.agnus.bpl_modulos[1] = value as i16 & !1,
+            0x108 => self.agnus.write_late(Late::OddModulo, value & !1),
+            0x10a => self.agnus.write_late(Late::EvenModulo, value & !1),
             0x110..=0x11a => {
                 self.denise.write_plane((reg - 0x110) as usize / 2, value, self.agnus.h);
             }
@@ -145,7 +145,7 @@ impl Hardware {
                     2 => self.sprites[sprite].set_control(value, self.sprite_line()),
                     _ => {}
                 }
-                self.denise.write_sprite(sprite, reg & 6, value);
+                self.denise.write_late(reg, value);
             }
             0x180..=0x1be => self.denise.palette[(reg - 0x180) as usize / 2] = value & 0xfff,
             _ => {}

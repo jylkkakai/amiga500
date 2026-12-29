@@ -1232,8 +1232,8 @@ fn copper_wait_skip_and_jump_take_their_time() {
     assert_eq!(run(&[0x0180, 0x0ff0]), [(132, 0xf00), (140, 0xff0)]);
     let skip_later_line = [0x7001, 0xffff, 0x0180, 0x0ff0];
     assert_eq!(run(&skip_later_line), [(132, 0xf00), (156, 0xff0)]);
-    // A jump: the write itself, four lost slots, and the first instruction.
-    assert_eq!(run(&[0x008a, 0]), [(132, 0xf00), (164, 0x0f0)]);
+    // A jump: the write itself, two lost slots, and the first instruction.
+    assert_eq!(run(&[0x008a, 0]), [(132, 0xf00), (156, 0x0f0)]);
 }
 
 /// A read that would use slot $e0 uses the one after it.
@@ -1294,4 +1294,47 @@ fn interlace_alternates_long_and_short_frames() {
     };
     let frames = [next(), next(), next(), next()];
     assert_eq!(frames, [true, false, true, false]);
+}
+
+/// A loop of two colours and a jump takes 16 clocks: 12 for the three moves and
+/// 4 for the jump, in every line and across the end of a line.
+#[test]
+fn copper_loop_keeps_its_rhythm() {
+    let mut machine = machine(&[FOREVER]);
+    write_words(&mut machine, 0x2000, &[0x4001, 0xfffe, 0x008a, 0]);
+    write_words(&mut machine, 0x2100, &[0x0180, 0x0ff0, 0x0180, 0x0f00, 0x008a, 0]);
+    write_long(&mut machine, CUSTOM + COP1LC, 0x2000);
+    write_long(&mut machine, CUSTOM + 0x084, 0x2100);
+    set(&mut machine, &[(COPJMP1, 0), (DMACON, 0x8280)]);
+    machine.run_frame();
+    machine.run_frame();
+    let lines: Vec<_> = machine.hardware.frame().chunks(FRAME_WIDTH).collect();
+    for line in &lines[0x42..0x60] {
+        let starts: Vec<_> = (1..FRAME_WIDTH)
+            .filter(|&x| line[x] == 0xff0 && line[x - 1] == 0xf00)
+            .collect();
+        let regular = starts.windows(2).filter(|pair| pair[1] - pair[0] == 64);
+        // At most one step is longer, where the line ends.
+        assert!(starts.len() >= 10 && regular.count() + 2 >= starts.len(), "{starts:?}");
+    }
+}
+
+/// The top and bottom of the display window only control DMA. Bitplane data that
+/// the Copper writes shows on every line.
+#[test]
+fn written_bitplane_data_shows_below_the_window() {
+    let mut machine = machine(&[FOREVER]);
+    write_words(&mut machine, 0x2000, &[0x8081, 0xfffe, 0x0110, 0xffff, 0xffff, 0xfffe]);
+    write_long(&mut machine, CUSTOM + COP1LC, 0x2000);
+    set(&mut machine, &[(0x08e, 0x2c81), (0x090, 0x80c1)]);
+    set(
+        &mut machine,
+        &[(0x100, 0x1200), (0x182, 0xfff), (0x092, 0x38), (0x094, 0xd0)],
+    );
+    set(&mut machine, &[(0x0e0, 1), (COPJMP1, 0), (DMACON, 0x8380)]);
+    machine.run_frame();
+    machine.run_frame();
+    let lines: Vec<_> = machine.hardware.frame().chunks(FRAME_WIDTH).collect();
+    let lit = |line: usize| lines[line].iter().filter(|&&color| color == 0xfff).count();
+    assert_eq!((lit(0x7f), lit(0x80), lit(0x81)), (0, 32, 0));
 }

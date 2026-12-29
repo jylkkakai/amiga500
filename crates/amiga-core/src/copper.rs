@@ -6,10 +6,10 @@ use crate::Hardware;
 
 /// The Copper gets every other slot, but never this one.
 const FORBIDDEN_SLOT: u16 = 0xe0;
-/// Slots that pass before the Copper reads its new list, if the CPU, the Copper
-/// itself or the start of a picture sends it there.
+const LAST_SLOT: u16 = 0xe2;
+/// Slots that pass before the Copper reads its new list, if the CPU or the
+/// start of a picture sends it there.
 const JUMP_SLOTS: u8 = 1;
-const OWN_JUMP_SLOTS: u8 = 4;
 const FRAME_JUMP_SLOTS: u8 = 2;
 /// The position that the Copper compares, relative to its slot.
 const COMPARE_AHEAD: u16 = 2;
@@ -21,6 +21,9 @@ enum State {
     Jump {
         slots: u8,
     },
+    /// After a jump of its own, the Copper throws away two slots.
+    OwnJumpFirst,
+    OwnJumpSecond,
     /// Read the first word of an instruction.
     Fetch,
     /// Read the second word.
@@ -105,6 +108,11 @@ impl Hardware {
         }
         match self.copper.state {
             State::Stopped => return false,
+            // The first slot after a jump does not need the bus, except that the
+            // last slot of a line comes too soon after a late read. The second
+            // waits for others, but not for the refresh in that last slot.
+            State::OwnJumpFirst if h != LAST_SLOT => {}
+            State::OwnJumpSecond if h == LAST_SLOT => {}
             _ if taken => return false,
             State::Jump { .. } | State::Fetch | State::Operand if h == FORBIDDEN_SLOT => {
                 self.copper.late = true;
@@ -120,6 +128,14 @@ impl Hardware {
                     _ => State::Jump { slots: slots - 1 },
                 };
                 slots <= 2
+            }
+            State::OwnJumpFirst => {
+                self.copper.state = State::OwnJumpSecond;
+                true
+            }
+            State::OwnJumpSecond => {
+                self.copper.state = State::Fetch;
+                true
             }
             State::Fetch => {
                 self.copper.ir[0] = self.copper_read();
@@ -178,8 +194,8 @@ impl Hardware {
                 if reg == 0x058 {
                     self.started_by_copper();
                 }
-                if let State::Jump { slots } = &mut self.copper.state {
-                    *slots = OWN_JUMP_SLOTS;
+                if let State::Jump { .. } = self.copper.state {
+                    self.copper.state = State::OwnJumpFirst;
                 }
             }
         } else if second & 1 == 0 {
