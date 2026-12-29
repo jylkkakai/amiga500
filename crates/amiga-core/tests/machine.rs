@@ -1367,7 +1367,7 @@ fn clock_after_blit(register: u32, bit: u16, wanted: bool) -> u64 {
         let mut machine = machine(&[FOREVER]);
         set(&mut machine, &[(DMACON, 0x8640), (0x040, 0x0fca), (0x058, 4 << 6 | 4)]);
         let start = machine.hardware.clock();
-        machine.hardware.idle(clocks);
+        machine.hardware.idle(2 * clocks);
         let value = read(&mut machine, CUSTOM + register);
         (machine.hardware.clock() - start, value & bit != 0)
     };
@@ -1390,7 +1390,7 @@ fn channels_can_change_during_a_blit() {
     for clocks in 0..24 {
         let mut machine = machine(&[FOREVER]);
         set(&mut machine, &[(DMACON, 0x8240), (0x040, 0x0fca), (0x058, 4 << 6 | 4)]);
-        machine.hardware.idle(clocks);
+        machine.hardware.idle(2 * clocks);
         set(&mut machine, &[(0x040, 0x00ca)]);
         wait_for_blitter(&mut machine);
     }
