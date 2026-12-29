@@ -36,6 +36,15 @@ impl Picture {
         }
     }
 
+    /// Becomes the same as another picture, without new memory.
+    pub fn copy(&mut self, other: &Picture) {
+        for (field, other) in self.fields.iter_mut().zip(&other.fields) {
+            field.copy_from_slice(other);
+        }
+        self.interlaced = other.interlaced;
+        self.long = other.long;
+    }
+
     /// Takes over the frame that has just been completed.
     pub fn update(&mut self, hardware: &Hardware) {
         self.add(hardware.frame(), hardware.frame_is_long());
@@ -53,10 +62,47 @@ impl Picture {
 
     /// Colour of a visible pixel as 0RGB with eight bits per channel.
     pub fn pixel(&self, x: usize, y: usize) -> u32 {
+        rgb(self.row(y)[x])
+    }
+
+    fn row(&self, y: usize) -> &[u16] {
         let field = if self.interlaced { y & 1 } else { self.newest() };
-        let color = self.fields[field][(TOP + y / 2) * FRAME_WIDTH + LEFT + x] as u32;
-        let spread = (color & 0xf00) << 8 | (color & 0x0f0) << 4 | color & 0x00f;
-        spread * 0x11
+        &self.fields[field][(TOP + y / 2) * FRAME_WIDTH + LEFT..][..WIDTH]
+    }
+
+    /// Fills a window of this size, as large as fits without changing the shape
+    /// of the picture, with black around it.
+    pub fn draw(&self, buffer: &mut [u32], width: usize, height: usize) {
+        let scale = (width as f64 / WIDTH as f64).min(height as f64 / HEIGHT as f64);
+        let shown_width = ((WIDTH as f64 * scale) as usize).clamp(1, width);
+        let shown_height = ((HEIGHT as f64 * scale) as usize).clamp(1, height);
+        let (left, top) = ((width - shown_width) / 2, (height - shown_height) / 2);
+        let columns: Vec<usize> = (0..shown_width).map(|x| x * WIDTH / shown_width).collect();
+
+        let (above, rest) = buffer.split_at_mut(top * width);
+        let (shown, below) = rest.split_at_mut(shown_height * width);
+        above.fill(0);
+        below.fill(0);
+        let mut done = None;
+        for y in 0..shown_height {
+            let source = y * HEIGHT / shown_height;
+            // Most rows of a large window repeat the one above. Without
+            // interlace, so do the two rows of each line.
+            let source = if self.interlaced { source } else { source & !1 };
+            let start = y * width;
+            if done == Some(source) {
+                shown.copy_within(start - width..start, start);
+                continue;
+            }
+            done = Some(source);
+            let line = self.row(source);
+            let out = &mut shown[start..][..width];
+            out[..left].fill(0);
+            out[left + shown_width..].fill(0);
+            for (out, &x) in out[left..].iter_mut().zip(&columns) {
+                *out = rgb(line[x]);
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -76,9 +122,45 @@ impl Picture {
     }
 }
 
+/// From 12-bit colour to eight bits per channel.
+fn rgb(color: u16) -> u32 {
+    let color = color as u32;
+    let spread = (color & 0xf00) << 8 | (color & 0x0f0) << 4 | color & 0x00f;
+    spread * 0x11
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_of_all_shapes_show_the_right_pixels() {
+        let noise = |seed: u32| -> Vec<u16> {
+            (0..(FRAME_WIDTH * FRAME_HEIGHT) as u32)
+                .map(|i| (i.wrapping_mul(seed) >> 13) as u16 & 0xfff)
+                .collect()
+        };
+        let mut picture = Picture::new();
+        for long in [true, true, false] {
+            picture.add(&noise(0x9e37_79b1 + long as u32), long);
+            for (width, height) in [(752, 572), (1600, 700), (500, 900), (1, 1), (3, 400)] {
+                let mut buffer = vec![1; width * height];
+                picture.draw(&mut buffer, width, height);
+                let scale = (width as f64 / WIDTH as f64).min(height as f64 / HEIGHT as f64);
+                let shown = [WIDTH, HEIGHT].map(|size| ((size as f64 * scale) as usize).max(1));
+                let start = [(width - shown[0]) / 2, (height - shown[1]) / 2];
+                for (i, &color) in buffer.iter().enumerate() {
+                    let (x, y) = ((i % width).wrapping_sub(start[0]), (i / width).wrapping_sub(start[1]));
+                    let expected = if x < shown[0] && y < shown[1] {
+                        picture.pixel(x * WIDTH / shown[0], y * HEIGHT / shown[1])
+                    } else {
+                        0
+                    };
+                    assert_eq!(color, expected, "{width}x{height}, pixel {i}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn interlaced_frames_are_shown_together() {

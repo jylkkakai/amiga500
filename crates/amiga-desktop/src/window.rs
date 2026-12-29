@@ -16,7 +16,7 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::emulator::{Command, Emulator};
 use crate::keys::amiga_key;
-use crate::picture::{HEIGHT, WIDTH};
+use crate::picture::{Picture, HEIGHT, WIDTH};
 
 /// How often to look for a new picture.
 const POLL: Duration = Duration::from_millis(4);
@@ -36,6 +36,8 @@ struct App {
     /// The picture and the title that the window has now.
     shown_frame: u64,
     title: String,
+    /// The picture being drawn.
+    picture: Picture,
     keys_down: Vec<KeyCode>,
     joystick: Joystick,
     /// While F12 is down, other keys are commands. On its own it releases the
@@ -57,6 +59,7 @@ pub fn run(emulator: Emulator, mouse_speed: f64) -> Result<(), Box<dyn Error>> {
         emulator,
         shown_frame: 0,
         title: String::new(),
+        picture: Picture::new(),
         keys_down: Vec::new(),
         joystick: Joystick::default(),
         f12: F12::Up,
@@ -100,23 +103,11 @@ impl App {
             return Ok(());
         };
         surface.resize(width, height)?;
-        let (width, height) = (size.width as usize, size.height as usize);
-        let scale = (width as f64 / WIDTH as f64).min(height as f64 / HEIGHT as f64);
-        let shown_width = ((WIDTH as f64 * scale) as usize).clamp(1, width);
-        let shown_height = ((HEIGHT as f64 * scale) as usize).clamp(1, height);
-        let (left, top) = ((width - shown_width) / 2, (height - shown_height) / 2);
-
+        // Drawing takes a while, and the emulator must not wait for it.
+        self.picture.copy(&self.emulator.screen.lock().unwrap().picture);
         let mut buffer = surface.buffer_mut()?;
-        buffer.fill(0);
-        let shared = self.emulator.screen.lock().unwrap();
-        for y in 0..shown_height {
-            let start = (top + y) * width + left;
-            let source_y = y * HEIGHT / shown_height;
-            for (x, out) in buffer[start..start + shown_width].iter_mut().enumerate() {
-                *out = shared.picture.pixel(x * WIDTH / shown_width, source_y);
-            }
-        }
-        drop(shared);
+        self.picture
+            .draw(&mut buffer, size.width as usize, size.height as usize);
         buffer.present()?;
         Ok(())
     }

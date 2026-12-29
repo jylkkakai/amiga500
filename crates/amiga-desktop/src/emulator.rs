@@ -97,6 +97,21 @@ fn open_sound() -> Option<Sound> {
     Sound::new().map_err(|error| eprintln!("no sound: {error}")).ok()
 }
 
+/// Windows normally wakes a thread up to 16 milliseconds late, which is most of
+/// a frame. This asks for one millisecond, until the program ends.
+#[cfg(windows)]
+fn use_precise_timer() {
+    #[link(name = "winmm")]
+    extern "system" {
+        fn timeBeginPeriod(milliseconds: u32) -> u32;
+    }
+    // SAFETY: it takes a number and has no other conditions.
+    unsafe { timeBeginPeriod(1) };
+}
+
+#[cfg(not(windows))]
+fn use_precise_timer() {}
+
 struct Worker {
     machine: Machine,
     drive: DiskFile,
@@ -108,6 +123,7 @@ struct Worker {
 
 impl Worker {
     fn run(mut self, commands: Receiver<Command>) -> Result<(), String> {
+        use_precise_timer();
         let mut next_frame = Instant::now();
         loop {
             match commands.recv_timeout(next_frame.saturating_duration_since(Instant::now())) {
