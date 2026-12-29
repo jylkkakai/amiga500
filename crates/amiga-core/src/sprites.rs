@@ -4,9 +4,9 @@ use crate::agnus::{dma, LINE_CLOCKS};
 use crate::Hardware;
 
 const FIRST_SLOT: u16 = 0x15;
-const LAST_SLOT: u16 = 0x33;
+pub(crate) const LAST_SPRITE_SLOT: u16 = 0x33;
 /// Where the comparison with the start and stop lines moves on to the next line.
-const NEXT_LINE: u16 = 0xe1;
+pub(crate) const NEXT_LINE: u16 = 0xe1;
 /// The line where sprite DMA starts for a new picture.
 const FIRST_LINE: u16 = 25;
 
@@ -76,7 +76,7 @@ impl Hardware {
         // Two clocks before each slot, a sprite decides whether this is the stop
         // line, which has the position words of the next image. A write to
         // SPRxCTL just before the first decision hides the stop line.
-        if (FIRST_SLOT - 3..=LAST_SLOT - 2).contains(&h) {
+        if (FIRST_SLOT - 3..=LAST_SPRITE_SLOT - 2).contains(&h) {
             let sprite = &mut self.sprites[((h + 3 - FIRST_SLOT) / 4) as usize];
             let stop = self.agnus.v == FIRST_LINE || self.agnus.v == sprite.stop;
             match (h + 3 - FIRST_SLOT) % 4 {
@@ -92,7 +92,7 @@ impl Hardware {
     /// the bus.
     pub(crate) fn sprite_slot(&mut self) -> Option<u16> {
         let (h, v) = (self.agnus.h, self.agnus.v);
-        if !(FIRST_SLOT..=LAST_SLOT).contains(&h) || h & 1 == 0 || v < FIRST_LINE {
+        if !(FIRST_SLOT..=LAST_SPRITE_SLOT).contains(&h) || h & 1 == 0 || v < FIRST_LINE {
             return None;
         }
         let number = ((h - FIRST_SLOT) / 4) as usize;

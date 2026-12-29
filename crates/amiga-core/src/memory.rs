@@ -25,9 +25,14 @@ impl std::error::Error for RomError {}
 
 #[derive(Clone)]
 pub(crate) struct Memory {
-    chip: Vec<u16>,
-    slow: Vec<u16>,
+    chip: Box<[u16; CHIP_WORDS]>,
+    slow: Box<[u16; SLOW_WORDS]>,
     rom: Vec<u16>,
+}
+
+/// Made on the heap at once, as it is too large for the stack.
+fn zeros<const N: usize>() -> Box<[u16; N]> {
+    vec![0; N].into_boxed_slice().try_into().expect("the size is right")
 }
 
 impl Memory {
@@ -45,8 +50,8 @@ impl Memory {
             .map(|&bytes| u16::from_be_bytes(bytes))
             .collect();
         Ok(Memory {
-            chip: vec![0; CHIP_WORDS],
-            slow: vec![0; SLOW_WORDS],
+            chip: zeros(),
+            slow: zeros(),
             rom,
         })
     }

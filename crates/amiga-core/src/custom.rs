@@ -30,7 +30,10 @@ impl Hardware {
             0x006 => self.agnus.vhposr(),
             0x00a => self.mouse.joydat(),
             0x00c => self.joystick.joydat(),
-            0x00e => self.denise.take_collisions(),
+            0x00e => {
+                self.draw();
+                self.denise.take_collisions()
+            }
             // Disk data and paddles.
             0x008 | 0x012 | 0x014 => 0,
             0x010 => self.paula.adkcon,
@@ -48,9 +51,10 @@ impl Hardware {
     /// clock late: if DMA has just used the pointer, which writes it back
     /// incremented, the new value is lost.
     pub(crate) fn finish_pointer_write(&mut self, used: Option<u16>) {
-        let Some((reg, value)) = self.pointer_write.take() else {
+        let Some((reg, value)) = self.pointer_write else {
             return;
         };
+        self.pointer_write = None;
         if used == Some(reg & !2) {
             return;
         }
@@ -63,16 +67,20 @@ impl Hardware {
     }
 
     pub(crate) fn write_custom(&mut self, reg: u16, value: u16) {
+        // The registers of Denise.
+        if matches!(reg, 0x08e | 0x090 | 0x098 | 0x100..=0x104 | 0x140..) {
+            self.draw();
+        }
         match reg {
             0x020 | 0x022 => set_pointer(&mut self.disk.pointer, reg - 0x020, value),
             0x024 => self.disk.set_length(value, self.paula.adkcon),
             0x02a => {
                 self.agnus.long_frame = value & 0x8000 != 0;
-                self.agnus.set_v(self.agnus.v & 0xff | (value & 1) << 8);
+                self.set_beam(self.agnus.v & 0xff | (value & 1) << 8, self.agnus.h);
             }
             0x02c => {
-                self.agnus.h = (value & 0xff).min(crate::agnus::LINE_CLOCKS - 1);
-                self.agnus.set_v(self.agnus.v & 0x100 | value >> 8);
+                let h = (value & 0xff).min(crate::agnus::LINE_CLOCKS - 1);
+                self.set_beam(self.agnus.v & 0x100 | value >> 8, h);
             }
             0x02e => self.copper.danger = value & 2 != 0,
             0x030 => self.serial.write(value),
@@ -135,7 +143,7 @@ impl Hardware {
             0x108 => self.agnus.write_late(Late::OddModulo, value & !1),
             0x10a => self.agnus.write_late(Late::EvenModulo, value & !1),
             0x110..=0x11a => {
-                self.denise.write_plane((reg - 0x110) as usize / 2, value, self.agnus.h);
+                self.write_plane((reg - 0x110) as usize / 2, value);
             }
             0x140..=0x17e => {
                 let sprite = (reg - 0x140) as usize / 8;

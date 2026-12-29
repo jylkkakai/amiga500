@@ -14,7 +14,7 @@ use crate::input::{Joystick, Keyboard, Mouse};
 use crate::memory::{Memory, RomError};
 use crate::paula::{irq, Paula};
 use crate::serial::Serial;
-use crate::sprites::SpriteDma;
+use crate::sprites::{SpriteDma, LAST_SPRITE_SLOT, NEXT_LINE};
 
 /// Colour clocks per cycle of the E clock, which drives the CIAs.
 const E_CLOCK: u64 = 5;
@@ -62,8 +62,10 @@ pub struct Hardware {
     clock: u64,
     /// A write to a bitplane or sprite pointer in the last colour clock.
     pub(crate) pointer_write: Option<(u16, u16)>,
-    /// The last colour clock, whose pixels are not drawn yet.
-    undrawn: Option<(u16, u16)>,
+    /// Line and colour clock of the first pixels that are not drawn yet.
+    undrawn: (u16, u16),
+    /// The last colour clock, or the one that is running.
+    last_h: u16,
     /// The interrupt level after each of the last eight colour clocks, four bits
     /// each, the latest lowest.
     interrupt_levels: u32,
@@ -94,7 +96,8 @@ impl Hardware {
             next_disk: None,
             clock: 0,
             pointer_write: None,
-            undrawn: None,
+            undrawn: (0, 0),
+            last_h: 0,
             interrupt_levels: 0,
             frame: vec![0; FRAME_WIDTH * FRAME_HEIGHT],
             sound: Vec::new(),
@@ -208,12 +211,11 @@ impl Hardware {
     /// Runs all chips for one colour clock and gives its bus slot to the first
     /// that wants it. Returns whether the slot was left for the CPU.
     fn tick(&mut self, cpu_waiting: bool) -> bool {
-        self.draw();
+        self.last_h = self.agnus.h;
         let taken = self.fixed_slot();
-        self.sprite_clock();
         let taken = self.copper_slot(taken) || taken;
         let taken = self.blitter_slot(taken, cpu_waiting) || taken;
-        if self.clock.is_multiple_of(BIT_CLOCKS) && self.drive.motor() {
+        if self.drive.motor() && self.clock.is_multiple_of(BIT_CLOCKS) {
             self.disk_bit();
         }
         self.audio_clock();
@@ -221,7 +223,6 @@ impl Hardware {
         if let Some(byte) = self.keyboard.tick() {
             self.cia_a.receive(byte);
         }
-        self.undrawn = Some((self.agnus.v, self.agnus.h));
         self.clock += 1;
         if self.clock.is_multiple_of(E_CLOCK) {
             self.cia_a.tick();
@@ -245,35 +246,83 @@ impl Hardware {
         !taken
     }
 
-    /// Draws the pixels of the last colour clock. This comes late because they
-    /// already show what the CPU writes at its end.
-    fn draw(&mut self) {
-        if let Some((v, h)) = self.undrawn.take() {
-            self.denise.draw(v, h);
+    /// Draws the pixels of the colour clocks before the last one. Needed before
+    /// anything changes that they depend on. The last one already shows what
+    /// the CPU writes at its end.
+    pub(crate) fn draw(&mut self) {
+        self.draw_until(self.last_h);
+    }
+
+    fn draw_until(&mut self, end: u16) {
+        let (v, start) = self.undrawn;
+        if start < end {
+            self.denise.draw(v, start..end);
+            self.undrawn.1 = end;
         }
     }
 
-    /// DMA that has a fixed place in the line.
+    /// Moves the beam, as VPOSW and VHPOSW do.
+    pub(crate) fn set_beam(&mut self, v: u16, h: u16) {
+        self.draw_until(self.agnus.h);
+        self.agnus.h = h;
+        self.agnus.set_v(v);
+        self.undrawn = (v, h);
+        self.copper.wake();
+        self.last_h = h;
+    }
+
+    /// DMA that has a fixed place in the line, and what the sprites decide.
     fn fixed_slot(&mut self) -> bool {
         self.remember_sprite_dma();
-        if let Some((plane, addr)) = self.agnus.bitplane_slot() {
-            self.finish_pointer_write(Some(0x0e0 + plane as u16 * 4));
+        let fetch = self.agnus.bitplane_slot();
+        // The slots of the other channels are at the start and end of a line.
+        let taken = if (LAST_SPRITE_SLOT + 1..NEXT_LINE).contains(&self.agnus.h) {
+            self.finish_pointer_write(fetch.map(|(plane, _)| 0x0e0 + plane as u16 * 4));
+            false
+        } else {
+            self.other_fixed_slot(fetch.map(|(plane, _)| plane))
+        };
+        if let Some((plane, addr)) = fetch {
             let word = self.memory.chip(addr);
-            self.denise.write_plane(plane, word, self.agnus.h);
-            return true;
+            self.write_plane(plane, word);
         }
-        let sprite = self.sprite_slot();
-        self.finish_pointer_write(sprite.map(|number| 0x120 + number * 4));
-        sprite.is_some() || self.agnus.is_refresh() || self.disk_slot() || self.audio_slot()
+        taken || fetch.is_some()
     }
 
+    #[inline(never)]
+    fn other_fixed_slot(&mut self, plane: Option<usize>) -> bool {
+        let taken = if let Some(plane) = plane {
+            self.finish_pointer_write(Some(0x0e0 + plane as u16 * 4));
+            true
+        } else {
+            let sprite = self.sprite_slot();
+            self.finish_pointer_write(sprite.map(|number| 0x120 + number * 4));
+            sprite.is_some() || self.agnus.is_refresh() || self.disk_slot() || self.audio_slot()
+        };
+        self.sprite_clock();
+        taken
+    }
+
+    /// Only the data for plane 0 changes what Denise shows.
+    pub(crate) fn write_plane(&mut self, plane: usize, word: u16) {
+        if plane == 0 {
+            self.draw();
+        }
+        self.denise.write_plane(plane, word, self.agnus.h);
+    }
+
+    #[inline(never)]
     fn start_line(&mut self) {
-        self.draw();
+        self.draw_until(self.last_h + 1);
+        self.undrawn = (self.agnus.v, 0);
+        self.last_h = 0;
         self.denise.start_line();
         self.audio.start_line();
         self.cia_b.tick_tod();
     }
 
+    #[cold]
+    #[inline(never)]
     fn start_frame(&mut self) {
         self.denise.take_frame(&mut self.frame);
         self.audio.take_samples(&mut self.sound);

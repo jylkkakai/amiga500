@@ -1,5 +1,7 @@
 //! Denise: turns bitplane data into pixels.
 
+use std::ops::Range;
+
 use crate::agnus::{HIRES, LINE_CLOCKS};
 
 /// A full frame including the parts a monitor hides, in high resolution
@@ -19,9 +21,6 @@ pub const FRAME_START: usize = LINE_START as usize * 4;
 /// the resolution change.
 const PLANES_DELAY: u8 = 4;
 const HIRES_DELAY: u8 = 5;
-
-/// A colour clock that no line has.
-const NEVER: u16 = 0xffff;
 
 const HAM: u16 = 0x0800;
 const DUAL_PLAYFIELD: u16 = 0x0400;
@@ -105,8 +104,11 @@ pub(crate) struct Denise {
     sprites_shown: bool,
     /// BPL1DAT was written in the last colour clock.
     show_sprites: bool,
-    /// The colour clocks where the images of the sprites start.
-    sprite_starts: [u16; 8],
+    /// The colour clocks, a bit each, where a sprite or something else may start
+    /// or end.
+    events: [u64; 4],
+    /// A register write has not taken effect yet.
+    writes_waiting: bool,
     /// Some sprite is in the middle of its image.
     sprites_moving: bool,
     /// The picture being drawn, as 12-bit colours.
@@ -139,7 +141,8 @@ impl Denise {
             hires: 0,
             sprites_shown: false,
             show_sprites: false,
-            sprite_starts: [NEVER; 8],
+            events: [!0; 4],
+            writes_waiting: false,
             sprites_moving: false,
             canvas: vec![0; FRAME_WIDTH * FRAME_HEIGHT],
         }
@@ -147,11 +150,13 @@ impl Denise {
 
     /// Stores data for one plane. Plane 0 comes last and sends all planes on.
     pub fn write_plane(&mut self, plane: usize, word: u16, h: u16) {
-        self.bpl_data[plane] = word;
         if plane == 0 {
-            self.staged = Some((self.bpl_data, h * 2 + 3));
+            let [_, others @ ..] = self.bpl_data;
+            let [b, c, d, e, f] = others;
+            self.staged = Some(([word, b, c, d, e, f], h * 2 + 3));
             self.show_sprites = true;
         }
+        self.bpl_data[plane] = word;
     }
 
     pub fn write_bplcon0(&mut self, value: u16) {
@@ -164,11 +169,24 @@ impl Denise {
         self.bplcon0 = value;
         self.next_planes = Some((value, PLANES_DELAY));
         self.next_hires = Some((value, HIRES_DELAY));
+        self.writes_waiting = true;
     }
 
     /// Writes DIWSTRT, DIWSTOP or a register of a sprite.
     pub fn write_late(&mut self, register: u16, value: u16) {
         self.late_write = Some((register, value));
+        self.writes_waiting = true;
+    }
+
+    /// Finds the colour clocks that `draw_playfields` cannot do.
+    fn find_events(&mut self) {
+        self.events = [0; 4];
+        let window = [self.diwstrt & 0xff, self.diwstop & 0xff | 0x100];
+        let sprites = self.sprites.iter().filter(|sprite| sprite.armed).map(|sprite| sprite.x);
+        // The last pixels of the line come in clock 0.
+        for x in window.into_iter().chain(sprites).chain([0, LINE_START * 2]) {
+            self.events[x as usize / 128] |= 1 << (x / 2 % 64);
+        }
     }
 
     /// Ends a low resolution pixel, the first or second of a colour clock, and
@@ -190,6 +208,7 @@ impl Denise {
             }
         }
         let Some((register, value)) = self.late_write else {
+            self.writes_waiting = self.next_planes.is_some() || self.next_hires.is_some();
             return;
         };
         let sprite_data = register >= 0x140 && register & 4 != 0;
@@ -198,12 +217,15 @@ impl Denise {
         }
         self.late_write = None;
         match register {
-            0x08e => return self.diwstrt = value,
-            0x090 => return self.diwstop = value,
-            _ => {}
+            0x08e => self.diwstrt = value,
+            0x090 => self.diwstop = value,
+            _ => self.write_sprite(register, value),
         }
-        let number = (register - 0x140) as usize / 8;
-        let sprite = &mut self.sprites[number];
+        self.find_events();
+    }
+
+    fn write_sprite(&mut self, register: u16, value: u16) {
+        let sprite = &mut self.sprites[(register - 0x140) as usize / 8];
         match register & 6 {
             0 => sprite.x = sprite.x & 1 | (value & 0xff) << 1,
             2 => {
@@ -217,7 +239,6 @@ impl Denise {
             }
             _ => sprite.data[1] = value,
         }
-        self.sprite_starts[number] = if sprite.armed { sprite.x / 2 } else { NEVER };
     }
 
     /// CLXDAT. Reading it clears it.
@@ -349,8 +370,41 @@ impl Denise {
             .map(|clocks| clocks * 4)
     }
 
+    /// Draws some colour clocks of a line.
+    pub fn draw(&mut self, v: u16, clocks: Range<u16>) {
+        let mut h = clocks.start;
+        while h < clocks.end {
+            let next = if self.sprites_moving || self.writes_waiting {
+                h
+            } else {
+                self.next_event(h).min(clocks.end)
+            };
+            if h == next {
+                self.draw_clock(v, h);
+                h += 1;
+            } else {
+                self.draw_playfields(v, h..next);
+                h = next;
+            }
+        }
+    }
+
+    /// The first colour clock from here on that needs `draw_clock`.
+    fn next_event(&self, h: u16) -> u16 {
+        let mut word = h as usize / 64;
+        let mut bits = self.events[word] >> (h % 64) << (h % 64);
+        while bits == 0 {
+            word += 1;
+            if word == self.events.len() {
+                return LINE_CLOCKS;
+            }
+            bits = self.events[word];
+        }
+        word as u16 * 64 + bits.trailing_zeros() as u16
+    }
+
     /// Draws the four high resolution pixels of one colour clock.
-    pub fn draw(&mut self, v: u16, h: u16) {
+    fn draw_clock(&mut self, v: u16, h: u16) {
         // The end of the line before still shows its sprites.
         if h == LINE_START {
             self.sprites_shown = false;
@@ -358,15 +412,6 @@ impl Denise {
         let mut colors = [self.palette[0]; 4];
         // The pixel counter starts again one clock after that of the beam, at 2.
         let first_x = if h == 0 { LINE_CLOCKS * 2 } else { h * 2 };
-        // A write can still make a sprite start at the second pixel.
-        let sprites = self.sprites_moving || self.late_write.is_some() || self.sprite_starts.contains(&(first_x / 2));
-        let edge = (self.diwstrt & 0xff) / 2 == h || (self.diwstop & 0xff | 0x100) / 2 == h;
-        let writes = self.late_write.is_some() || self.next_planes.is_some() || self.next_hires.is_some();
-        if h != 0 && !sprites && !edge && !writes {
-            self.sprites_shown |= std::mem::take(&mut self.show_sprites);
-            self.draw_playfields(first_x, &mut colors);
-            return self.put(v, h, colors);
-        }
         if v == 0 && h == 0 {
             // Positions that no line reaches still match once in a frame.
             if (self.diwstop & 0xff | 0x100) > LINE_CLOCKS * 2 + 1 {
@@ -389,11 +434,7 @@ impl Denise {
             self.load_shifters(x, hires);
             let first = self.next_bits();
             let second = if hires { self.next_bits() } else { first };
-            let sprite = if sprites {
-                self.next_sprite_pixel(x)
-            } else {
-                SpritePixel::default()
-            };
+            let sprite = self.next_sprite_pixel(x);
             self.finish_writes(i);
             let mut shown = [self.sprites_shown; 2];
             if i == 1 && std::mem::take(&mut self.show_sprites) {
@@ -422,37 +463,96 @@ impl Denise {
         self.put(v, h, colors);
     }
 
+    #[inline]
     fn put(&mut self, v: u16, h: u16, colors: [u16; 4]) {
         if let Some(place) = Self::place(v, h) {
             self.canvas[place..place + 4].copy_from_slice(&colors);
         }
     }
 
-    /// Does the same as `draw` for the usual case: no sprite, no edge of the
-    /// window and no write takes effect in this colour clock.
-    fn draw_playfields(&mut self, first_x: u16, colors: &mut [u16; 4]) {
+    /// Does the same as `draw_clock` for the usual case: no sprite, no edge of
+    /// the window and no write takes effect in these clocks.
+    fn draw_playfields(&mut self, v: u16, clocks: Range<u16>) {
+        self.sprites_shown |= std::mem::take(&mut self.show_sprites);
         let hires = self.hires & HIRES != 0;
-        if self.pixels == 0 && self.staged.is_none() && self.ready == [false; 2] {
-            self.held = self.palette[0];
+        let end = clocks.end * 2;
+        let mut x = clocks.start * 2;
+        // The first line starts before the frame does.
+        let mut place = Self::place(v, clocks.start);
+        while x < end {
+            self.load_shifters(x, hires);
+            let next = self.next_load(x + 1, hires).min(end);
+            let count = (next - x) as usize * 2;
+            let mut hidden = [0; LINE_START as usize * 4];
+            let mut canvas = std::mem::take(&mut self.canvas);
+            let target = match &mut place {
+                Some(place) => {
+                    *place += count;
+                    &mut canvas[*place - count..*place]
+                }
+                None => &mut hidden[..count],
+            };
+            if hires {
+                self.draw_run::<1>(target);
+            } else {
+                self.draw_run::<2>(target);
+            }
+            self.canvas = canvas;
+            x = next;
+        }
+    }
+
+    /// The first low resolution pixel from here on where `load_shifters` has
+    /// something to do.
+    fn next_load(&self, x: u16, hires: bool) -> u16 {
+        let mut next = match self.staged {
+            Some((_, from)) => from.max(x),
+            None => u16::MAX,
+        };
+        let mask = if hires { 7 } else { 15 };
+        for playfield in 0..2 {
+            if self.ready[playfield] {
+                let scroll = self.bplcon1 >> (4 * playfield) & 15;
+                next = next.min(x + ((scroll + 1).wrapping_sub(x) & mask));
+            }
+        }
+        next
+    }
+
+    /// Draws pixels of the given width while nothing changes.
+    fn draw_run<const WIDTH: usize>(&mut self, target: &mut [u16]) {
+        let background = self.palette[0];
+        let pixels = self.pixels;
+        let count = target.len() / WIDTH;
+        self.pixels = pixels.checked_shl(8 * count as u32).unwrap_or(0);
+        if !self.in_window || pixels == 0 {
             if self.in_window {
                 self.detect_collisions(0, 0);
             }
-            return;
+            self.held = background;
+            return target.fill(background);
         }
-        for (x, pair) in (first_x..).zip(colors.as_chunks_mut().0) {
-            self.load_shifters(x, hires);
-            let first = self.next_bits();
-            let second = if hires { self.next_bits() } else { first };
-            if !self.in_window {
-                self.held = self.palette[0];
-                continue;
+        // After 16 pixels only the background is left.
+        let (target, rest) = target.split_at_mut(count.min(16) * WIDTH);
+        let bytes = pixels.to_be_bytes();
+        if self.collisions & 1 == 0 {
+            for &bits in &bytes[..target.len() / WIDTH] {
+                self.detect_collisions(bits as usize, 0);
             }
-            self.detect_collisions(first, 0);
-            *pair = [self.color(first, None); 2];
-            if hires {
-                self.detect_collisions(second, 0);
-                pair[1] = self.color(second, None);
+        }
+        // Without special modes the bits are the number of the colour.
+        let special = self.bplcon0 & (HAM | DUAL_PLAYFIELD) != 0 || self.bplcon2 >> 3 & 7 > 4;
+        if special || pixels & u128::from_ne_bytes([0x20; 16]) != 0 {
+            for (pixel, bits) in target.as_chunks_mut::<WIDTH>().0.iter_mut().zip(bytes) {
+                *pixel = [self.color(bits as usize, None); WIDTH];
             }
+        } else {
+            for (pixel, bits) in target.as_chunks_mut::<WIDTH>().0.iter_mut().zip(bytes) {
+                *pixel = [self.palette[bits as usize & 31]; WIDTH];
+            }
+        }
+        if !rest.is_empty() {
+            self.draw_run::<WIDTH>(rest);
         }
     }
 
@@ -503,11 +603,12 @@ mod tests {
         (denise.bplcon0, denise.planes, denise.hires) = (bplcon0, bplcon0, bplcon0);
         denise.bplcon1 = bplcon1;
         (denise.diwstrt, denise.diwstop) = (0x2c81, 0x2cc1);
+        denise.find_events();
         for h in 0..LINE_CLOCKS {
             if let Some((_, word)) = words.iter().find(|(slot, _)| *slot == h) {
                 denise.write_plane(0, *word, h);
             }
-            denise.draw(1, h);
+            denise.draw(1, h..h + 1);
         }
         // From the start of the line counter.
         denise.canvas[FRAME_WIDTH - FRAME_START..][..FRAME_WIDTH].to_vec()
@@ -552,6 +653,7 @@ mod tests {
             denise.palette[17] = 0xfff;
             denise.in_window = true;
             (denise.diwstrt, denise.diwstop) = (0x2c81, 0x2cc1);
+            denise.find_events();
             for h in LINE_START..LINE_CLOCKS {
                 match h {
                     50 => denise.write_late(0x140, 100),
@@ -560,7 +662,7 @@ mod tests {
                     100 => denise.write_late(0x144, 0x8000),
                     _ => {}
                 }
-                denise.draw(1, h);
+                denise.draw(1, h..h + 1);
             }
             let line = &denise.canvas[FRAME_WIDTH - FRAME_START..][..FRAME_WIDTH];
             assert_eq!(lit(line), expected, "control {control}");
@@ -573,5 +675,52 @@ mod tests {
         let lit = lit(&pixels);
         assert_eq!(lit.first(), Some(&(0x81 * 2)));
         assert!(lit.iter().all(|&x| x < 0x1c1 * 2));
+    }
+
+    #[test]
+    fn drawing_many_clocks_at_once_changes_nothing() {
+        let mut seed = 1u32;
+        let mut random = |limit: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % limit
+        };
+        let mut quick = Denise::new();
+        quick.diwstrt = 0x2c81;
+        quick.diwstop = 0x2cc1;
+        let mut careful = quick.clone();
+        for v in (0..FRAME_HEIGHT as u16).chain(0..FRAME_HEIGHT as u16) {
+            let mut drawn = 0;
+            for h in 0..LINE_CLOCKS {
+                let choice = random(200);
+                let change = |denise: &mut Denise, value: u16, number: usize| match choice {
+                    0 => denise.palette[number] = value & 0xfff,
+                    1 => denise.write_bplcon0(value & 0xec00),
+                    2 => denise.bplcon1 = value & 0xff,
+                    3 => denise.bplcon2 = value & 0x7f,
+                    4 => denise.clxcon = value,
+                    5 => denise.write_late([0x08e, 0x090][number & 1], value),
+                    6 | 7 => denise.write_late(0x140 + number as u16 * 2, value),
+                    8 => denise.bpl_data = [value; 6].map(|word| word.rotate_left(number as u32)),
+                    9..30 => denise.write_plane(number % 6, if value & 3 == 0 { 0 } else { value }, h),
+                    30 => drop(denise.take_collisions()),
+                    _ => {}
+                };
+                let (value, number) = (random(0x1_0000) as u16, random(32) as usize);
+                if choice <= 30 {
+                    quick.draw(v, drawn..h);
+                    drawn = h;
+                    change(&mut quick, value, number);
+                    change(&mut careful, value, number);
+                }
+                careful.draw_clock(v, h);
+            }
+            quick.draw(v, drawn..LINE_CLOCKS);
+            quick.start_line();
+            careful.start_line();
+            assert_eq!(quick.collisions, careful.collisions, "line {v}");
+        }
+        for (i, (a, b)) in quick.canvas.iter().zip(&careful.canvas).enumerate() {
+            assert_eq!(a, b, "line {} pixel {}", i / FRAME_WIDTH, i % FRAME_WIDTH);
+        }
     }
 }

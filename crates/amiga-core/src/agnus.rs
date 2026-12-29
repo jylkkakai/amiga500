@@ -277,7 +277,8 @@ impl Agnus {
         }
 
         let hires = self.seen[Late::Bplcon0 as usize] & HIRES != 0;
-        let plane = if hires { HIRES_ORDER } else { LORES_ORDER }[slot as usize];
+        let order = if hires { &HIRES_ORDER } else { &LORES_ORDER };
+        let plane = order[slot as usize & 7];
         if plane == 0 || plane > self.planes() || !self.bitplanes_enabled() {
             return None;
         }

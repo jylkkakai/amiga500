@@ -205,6 +205,7 @@ impl Hardware {
     }
 
     /// Accounts for the time since the last call. Needed before any change.
+    #[inline(never)]
     fn audio_catch_up(&mut self) {
         let audio = &mut self.audio;
         let elapsed = std::mem::take(&mut audio.elapsed);

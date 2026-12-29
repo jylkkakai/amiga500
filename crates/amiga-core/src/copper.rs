@@ -51,6 +51,8 @@ pub(crate) struct Copper {
     late: bool,
     /// Used that slot in the last clock.
     after_late: bool,
+    /// Waits for a line that does not come before the end of this one.
+    asleep: bool,
 }
 
 impl Copper {
@@ -65,6 +67,7 @@ impl Copper {
             skip_next: false,
             late: false,
             after_late: false,
+            asleep: false,
         }
     }
 
@@ -74,6 +77,12 @@ impl Copper {
         self.list = list;
         self.state = State::Jump;
         self.skip_next = false;
+        self.asleep = false;
+    }
+
+    /// The beam has been moved.
+    pub fn wake(&mut self) {
+        self.asleep = false;
     }
 
     /// Restarts from list 0 at the start of a picture.
@@ -87,6 +96,11 @@ impl Copper {
         let mask = self.ir[1] & 0x7ffe | 0x8000;
         let beam = v << 8 | h & 0xfe;
         beam & mask >= self.ir[0] & mask
+    }
+
+    /// Whether a WAIT is for a line after this one, whatever the column.
+    fn line_is_later(&self, v: u16) -> bool {
+        self.ir[1] & 0x7f00 == 0x7f00 && v & 0xff < self.ir[0] >> 8
     }
 
     /// Bit 15 of the second word is clear if the Blitter must be done too.
@@ -103,6 +117,12 @@ impl Hardware {
             return false;
         }
         let h = self.agnus.h;
+        if self.copper.asleep {
+            if h < LAST_SLOT - 1 {
+                return false;
+            }
+            self.copper.asleep = false;
+        }
         // A read that wanted the forbidden slot gets the one after it.
         let late = std::mem::take(&mut self.copper.late);
         let after_late = std::mem::replace(&mut self.copper.after_late, late);
@@ -169,6 +189,8 @@ impl Hardware {
             State::Wait => {
                 if self.copper_condition() {
                     self.copper.state = State::Fetch;
+                } else if (COMPARE_AHEAD..LAST_SLOT).contains(&h) {
+                    self.copper.asleep = self.copper.line_is_later(self.agnus.v);
                 }
                 false
             }
