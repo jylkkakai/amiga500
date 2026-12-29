@@ -28,7 +28,7 @@ struct App {
     /// The picture and the title that the window has now.
     shown_frame: u64,
     title: String,
-    keys_down: Vec<u8>,
+    keys_down: Vec<KeyCode>,
     joystick: Joystick,
     /// The mouse belongs to the Amiga.
     captured: bool,
@@ -69,6 +69,12 @@ fn open_window(event_loop: &ActiveEventLoop) -> Result<(Rc<Window>, Screen), Box
     let context = Context::new(window.clone())?;
     let surface = Surface::new(&context, window.clone())?;
     Ok((window, surface))
+}
+
+/// Windows does not tell a window about one Shift key going up while the other
+/// is down. The keyboard itself does, and pinball games need both.
+fn only_from_device(code: KeyCode) -> bool {
+    cfg!(windows) && matches!(code, KeyCode::ShiftLeft | KeyCode::ShiftRight)
 }
 
 impl App {
@@ -175,6 +181,16 @@ impl App {
     }
 
     fn key(&mut self, code: KeyCode, down: bool) {
+        // A key that is held down repeats. The system's own word for that is no
+        // use: Windows calls the right Control key a repeat of the left one.
+        if self.keys_down.contains(&code) == down {
+            return;
+        }
+        if down {
+            self.keys_down.push(code);
+        } else {
+            self.keys_down.retain(|&other| other != code);
+        }
         self.joystick_key(code, down);
         match code {
             KeyCode::End if down => self.emulator.send(Command::NextDisk),
@@ -182,10 +198,8 @@ impl App {
             KeyCode::F12 if down => self.capture_mouse(false),
             _ => {
                 let Some(key) = amiga_key(code) else { return };
-                self.keys_down.retain(|&other| other != key);
-                if down {
-                    self.keys_down.push(key);
-                }
+                // Two keys can stand for the same Amiga key.
+                let down = self.keys_down.iter().any(|&code| amiga_key(code) == Some(key));
                 self.emulator.send(Command::Key(key, down));
             }
         }
@@ -193,7 +207,8 @@ impl App {
 
     /// Without the keyboard the window does not see keys being released.
     fn lose_focus(&mut self) {
-        for key in std::mem::take(&mut self.keys_down) {
+        let keys = std::mem::take(&mut self.keys_down);
+        for key in keys.into_iter().filter_map(amiga_key) {
             self.emulator.send(Command::Key(key, false));
         }
         self.joystick = Joystick::default();
@@ -220,11 +235,12 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
-                if let PhysicalKey::Code(code) = event.physical_key {
+            WindowEvent::KeyboardInput { event, .. } => match event.physical_key {
+                PhysicalKey::Code(code) if !only_from_device(code) => {
                     self.key(code, event.state == ElementState::Pressed);
                 }
-            }
+                _ => {}
+            },
             WindowEvent::MouseInput { state, button, .. } => {
                 self.mouse_button(button, state == ElementState::Pressed);
             }
@@ -240,8 +256,18 @@ impl ApplicationHandler for App {
     }
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
-        let DeviceEvent::MouseMotion { delta: (x, y) } = event else {
-            return;
+        let (x, y) = match event {
+            DeviceEvent::MouseMotion { delta } => delta,
+            DeviceEvent::Key(event) => {
+                match event.physical_key {
+                    PhysicalKey::Code(code) if only_from_device(code) => {
+                        self.key(code, event.state == ElementState::Pressed);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            _ => return,
         };
         if !self.captured {
             return;
