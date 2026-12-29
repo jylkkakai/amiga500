@@ -128,7 +128,7 @@ Clock, runs Shell commands, and reads a saved file back after a restart. Sprite 
 finish of the first level, with correct sound.
 
 The games are Lemmings, The Secret of Monkey Island, The Settlers, Syndicate and
-Turrican II.
+Turrican II. More are listed in [GAMES.md](GAMES.md).
 
 ### M5: Accuracy
 
