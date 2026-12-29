@@ -156,7 +156,9 @@ that match their reference images exactly.
 
 21 of the tests gained with the sprites are no change in the emulator: older
 reference pictures show the two darkest colour levels as black, and the
-comparison now allows for that.
+comparison now allows for that. Eleven of those gained
+with the display timing also needed a second allowance: these pictures show half
+of brightness level 5 as 2.5, where the chip rounds down.
 
 Run them with `scripts/fetch-vamigats.sh` (2.8 GB) and
 `cargo run --release --example vamigats -- --list`. The option `--ecs` adds tests
