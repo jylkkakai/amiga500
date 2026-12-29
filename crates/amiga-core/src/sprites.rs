@@ -10,6 +10,11 @@ const NEXT_LINE: u16 = 0xe1;
 /// The line where sprite DMA starts for a new picture.
 const FIRST_LINE: u16 = 25;
 
+/// Sprite DMA takes its slot if it was on three clocks before, but only reads a
+/// word if it was still on until a clock before. Bits of `Agnus::sprite_dma`.
+const SLOT_TAKEN: u8 = 0b1000;
+const WORD_READ: u8 = 0b1110;
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SpriteDma {
     pub pointer: u32,
@@ -50,6 +55,10 @@ impl SpriteDma {
 }
 
 impl Hardware {
+    pub(crate) fn remember_sprite_dma(&mut self) {
+        self.agnus.sprite_dma = self.agnus.sprite_dma << 1 | self.agnus.dma_enabled(dma::SPRITES) as u8;
+    }
+
     /// The line that sprites are compared with, which is early.
     pub(crate) fn sprite_line(&self) -> u16 {
         self.agnus.beam(LINE_CLOCKS - NEXT_LINE).0
@@ -96,8 +105,12 @@ impl Hardware {
             (_, true, true) => 0x146,
             _ => return None,
         };
-        if !self.agnus.dma_enabled(dma::SPRITES) || !self.agnus.sprites_allowed() {
+        let dma = self.agnus.sprite_dma;
+        if dma & SLOT_TAKEN == 0 || !self.agnus.sprites_allowed() {
             return None;
+        }
+        if dma & WORD_READ != WORD_READ {
+            return Some(number as u16);
         }
         let word = self.memory.chip(sprite.pointer);
         sprite.pointer = sprite.pointer.wrapping_add(2);

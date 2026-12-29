@@ -62,6 +62,9 @@ pub(crate) struct Agnus {
     /// The same for the frame before.
     pub last_frame_long: bool,
     pub dmacon: u16,
+    /// Whether sprite DMA was on at the start of each of the last clocks, the
+    /// latest in the lowest bit.
+    pub sprite_dma: u8,
     pub bplcon0: u16,
     pub bpl_pointers: [u32; 6],
     /// Modulos of the odd and the even planes.
@@ -87,6 +90,7 @@ impl Agnus {
             long_frame: true,
             last_frame_long: true,
             dmacon: 0,
+            sprite_dma: 0,
             bplcon0: 0,
             bpl_pointers: [0; 6],
             in_window: false,

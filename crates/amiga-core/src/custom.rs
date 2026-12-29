@@ -2,7 +2,7 @@
 
 use crate::agnus::{dma, Late};
 use crate::blitter::{A, B, C, D};
-use crate::paula::{irq, set_clear};
+use crate::paula::set_clear;
 use crate::Hardware;
 
 fn set_high(pointer: &mut u32, value: u16) {
@@ -36,8 +36,7 @@ impl Hardware {
             0x010 => self.paula.adkcon,
             // The button lines are pulled up. The right mouse button is bit 10.
             0x016 => 0x5500 & !((self.mouse.right as u16) << 10),
-            // The serial port is always ready to send.
-            0x018 => 0x3800,
+            0x018 => self.serial.status(),
             0x01a => self.disk.read_byte(self.agnus.dma_enabled(dma::DISK)),
             0x01c => self.paula.intena,
             0x01e => self.paula.intreq,
@@ -76,8 +75,8 @@ impl Hardware {
                 self.agnus.set_v(self.agnus.v & 0x100 | value >> 8);
             }
             0x02e => self.copper.danger = value & 2 != 0,
-            // Serial data leaves at once.
-            0x030 => self.paula.intreq |= irq::TBE,
+            0x030 => self.serial.write(value),
+            0x032 => self.serial.period = value,
             0x040 => self.blitter.con0 = value,
             0x042 => self.blitter.con1 = value,
             0x044 => self.blitter.first_mask = value,

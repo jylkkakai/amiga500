@@ -141,31 +141,38 @@ Turrican II.
 **Done when:** open-ended. Progress is measured as the number of vAmigaTS tests
 that match their reference images exactly.
 
-| Group | Before M5 | After Copper and Blitter work | After sprite work | After display timing |
-|---|---|---|---|---|
-| Agnus/Copper | 8 | 57 | 57 | 62 of 109 |
-| Agnus/DDF | 0 | 13 | 13 | 62 of 62 |
-| Agnus/DIW | 4 | 17 | 17 | 28 of 31 |
-| Agnus/Registers | 1 | 36 | 55 | 97 of 123 |
-| Denise/DIW | 2 | 6 | 7 | 15 of 15 |
-| Denise/Misc and Modes | 0 | 0 | 1 | 2 of 5 |
-| Denise/Sprites | 10 | 22 | 74 | 87 of 102 |
-| Mainboard/UART | 0 | 6 | 6 | 6 of 22 |
-| Paula/Interrupts | 3 | 27 | 27 | 27 of 82 |
-| All with a reference for the original chips | 28 | 184 | 257 | 386 of 551 |
+| Group | Before M5 | After Copper and Blitter work | After sprite work | After display timing | After interrupts and Copper slots |
+|---|---|---|---|---|---|
+| Agnus/Copper | 8 | 57 | 57 | 62 | 96 of 109 |
+| Agnus/DDF | 0 | 13 | 13 | 62 | 62 of 62 |
+| Agnus/DIW | 4 | 17 | 17 | 28 | 28 of 31 |
+| Agnus/Registers | 1 | 36 | 55 | 97 | 109 of 123 |
+| Denise/DIW | 2 | 6 | 7 | 15 | 15 of 15 |
+| Denise/Misc and Modes | 0 | 0 | 1 | 2 | 2 of 5 |
+| Denise/Sprites | 10 | 22 | 74 | 87 | 87 of 102 |
+| Mainboard/UART | 0 | 6 | 6 | 6 | 22 of 22 |
+| Paula/Interrupts | 3 | 27 | 27 | 27 | 82 of 82 |
+| All with a reference for the original chips | 28 | 184 | 257 | 386 | 503 of 551 |
 
 21 of the tests gained with the sprites are no change in the emulator: older
 reference pictures show the two darkest colour levels as black, and the
 comparison now allows for that. Eleven of those gained
 with the display timing also needed a second allowance: these pictures show half
-of brightness level 5 as 2.5, where the chip rounds down.
+of brightness level 5 as 2.5, where the chip rounds down. Eleven of those gained
+after that (`lc*` and `intreqcia*`) needed a third one: their pictures only show
+a part of the screen, which the comparison reads from the script of each test. At
+least four of them are no change in the emulator.
 
 Run them with `scripts/fetch-vamigats.sh` (2.8 GB) and
 `cargo run --release --example vamigats -- --list`. The option `--ecs` adds tests
 that only have a reference made with the later ECS chips. Those are counted
-separately. Of the 250 Blitter tests, which are all of that kind, 87 match (8
-before M5). Most of the others differ only in
-rows $20 to $30, where the test program synchronises itself with the beam.
+separately. Of the 250 Blitter tests, which are all of that kind, 129 match (8
+before M5).
+
+Of the 48 tests that still differ, 14 are accepted (`sprcoll*`, see
+`KNOWN_ISSUES.md`). In eight the Copper waits for the Blitter. They probably
+depend on how the Blitter shares the bus with the CPU, which is also the next
+thing to look at in the Blitter tests.
 
 ### Later ideas
 

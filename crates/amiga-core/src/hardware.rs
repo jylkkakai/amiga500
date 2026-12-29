@@ -13,6 +13,7 @@ use crate::drive::Drive;
 use crate::input::{Joystick, Keyboard, Mouse};
 use crate::memory::{Memory, RomError};
 use crate::paula::{irq, Paula};
+use crate::serial::Serial;
 use crate::sprites::SpriteDma;
 
 /// Colour clocks per cycle of the E clock, which drives the CIAs.
@@ -46,6 +47,7 @@ pub struct Hardware {
     pub(crate) denise: Denise,
     pub(crate) paula: Paula,
     pub(crate) audio: Audio,
+    pub(crate) serial: Serial,
     pub(crate) disk: DiskController,
     pub(crate) sprites: [SpriteDma; 8],
     pub(crate) mouse: Mouse,
@@ -80,6 +82,7 @@ impl Hardware {
             denise: Denise::new(),
             paula: Paula::default(),
             audio: Audio::default(),
+            serial: Serial::default(),
             disk: DiskController::new(),
             sprites: Default::default(),
             mouse: Mouse::default(),
@@ -214,6 +217,7 @@ impl Hardware {
             self.disk_bit();
         }
         self.audio_clock();
+        self.serial_clock();
         if let Some(byte) = self.keyboard.tick() {
             self.cia_a.receive(byte);
         }
@@ -251,6 +255,7 @@ impl Hardware {
 
     /// DMA that has a fixed place in the line.
     fn fixed_slot(&mut self) -> bool {
+        self.remember_sprite_dma();
         if let Some((plane, addr)) = self.agnus.bitplane_slot() {
             self.finish_pointer_write(Some(0x0e0 + plane as u16 * 4));
             let word = self.memory.chip(addr);
@@ -365,7 +370,12 @@ impl Bus for Hardware {
             Region::Chip => self.memory.chip_mut(addr),
             Region::Slow => self.memory.slow_mut(addr),
             // The chips ignore byte selection and see the byte twice.
-            Region::Custom => return self.write_custom(addr as u16 & 0x1fe, data),
+            Region::Custom => {
+                self.write_custom(addr as u16 & 0x1fe, data);
+                // Paula has it in this clock already, as if the Copper wrote it.
+                self.interrupt_levels = self.interrupt_levels & !15 | self.paula.level() as u32;
+                return;
+            }
             Region::Cia => return self.write_cia(addr, data, lanes),
             Region::Rom | Region::Nothing => return,
         };
@@ -398,6 +408,7 @@ impl Bus for Hardware {
         self.drive.set_control(0xff);
         self.agnus.dmacon = 0;
         self.paula = Paula::default();
+        self.serial = Serial::default();
         self.audio.reset();
         self.disk.set_length(0, 0);
         self.write_custom(0x100, 0);

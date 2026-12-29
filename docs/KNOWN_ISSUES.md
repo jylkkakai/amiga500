@@ -39,9 +39,10 @@ mistakes vAmiga has.
   reference pictures of 14 vAmigaTS tests (`sprcoll*`) never show that bit, so
   these tests fail. The scripts next to them say that vAmiga has collisions
   turned off by default, and that is probably how the pictures were made.
-- Most vAmigaTS tests still differ from their reference; see the table in
-  `PLAN.md`. Many Blitter timing tests would match if the CPU were one colour
-  clock later. The cause is not known.
-- The serial port accepts data and discards it at once.
+- Some vAmigaTS tests still differ from their reference; see the table in
+  `PLAN.md`. About half of the Blitter tests do, probably because of how the
+  Blitter and the CPU share the bus.
+- The serial port sends with the right timing, but nothing is connected to it,
+  and it never receives.
 - Encoded Amiga Forever ROMs are rejected with a message.
 - There is no real-time clock.

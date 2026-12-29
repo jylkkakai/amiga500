@@ -38,6 +38,8 @@ const WIDTH: usize = 716;
 const HEIGHT: usize = 285;
 const LEFT: usize = 124;
 const TOP: usize = 26;
+/// The left edge as the scripts count it.
+const CUTOUT_LEFT: usize = 196;
 
 const BOOT_FRAMES: u32 = 160;
 
@@ -47,8 +49,8 @@ struct Test {
     reference: Vec<u16>,
     /// The reference shows the levels 1 and 2 as black.
     dark_levels_lost: bool,
-    /// Columns at the left that the reference does not show.
-    missing: usize,
+    /// The part of the screen that the reference shows.
+    shown: Area,
     frames: u32,
     right_button: bool,
 }
@@ -77,16 +79,28 @@ fn read_reference(path: &Path) -> (Vec<u16>, bool) {
     (colors, old)
 }
 
-/// A few references have a chequered pattern instead of the left edge of the
-/// picture. Returns how wide it is.
-fn missing_columns(reference: &[u16]) -> usize {
-    let chequered = |x: usize| {
-        (0..HEIGHT).all(|y| {
-            let even = ((x + 4) / 8 + (y + 2) / 8).is_multiple_of(2);
-            reference[y * WIDTH + x] == if even { 0x444 } else { 0x222 }
-        })
-    };
-    (0..WIDTH).take_while(|&x| chequered(x)).count()
+/// Edges in the picture: left, top, right, bottom.
+type Area = [usize; 4];
+
+/// Some scripts only save a part of the screen. The rest of the reference is
+/// filled with a chequered pattern.
+fn shown_area(script: &str) -> Area {
+    let mut area = [0, 0, WIDTH, HEIGHT];
+    let cutout = script
+        .lines()
+        .find_map(|line| line.strip_prefix("screenshot set cutout "));
+    for (part, edge) in cutout.unwrap_or_default().split_whitespace().zip(0..) {
+        let position: usize = part.split_once('=').unwrap().1.parse().unwrap();
+        area[edge] = position - [CUTOUT_LEFT, TOP][edge % 2];
+    }
+    area
+}
+
+fn is_missing([left, top, right, bottom]: Area, index: usize, color: u16) -> bool {
+    let (x, y) = (index % WIDTH, index / WIDTH);
+    let shown = (left..right).contains(&x) && (top..bottom).contains(&y);
+    let light = ((x + 4) / 8 + (y + 2) / 8).is_multiple_of(2);
+    !shown && color == if light { 0x444 } else { 0x222 }
 }
 
 /// Our colour as the older references would show it.
@@ -133,13 +147,12 @@ fn find_tests(directory: &Path, root: &Path, filter: &str, ecs: bool, tests: &mu
             .filter_map(|line| line.strip_prefix("wait ")?.split(' ').next()?.parse::<u32>().ok())
             .sum();
         let (reference, dark_levels_lost) = read_reference(path);
-        let missing = missing_columns(&reference);
         tests.push(Test {
             name,
             disk,
             reference,
             dark_levels_lost,
-            missing,
+            shown: shown_area(&script),
             frames: seconds * 50,
             right_button: script.contains("mouse1 press right"),
         });
@@ -215,8 +228,10 @@ fn main() {
                         .iter_mut()
                         .for_each(|color| *color = without_dark_levels(*color));
                 }
-                for (line, reference) in picture.chunks_mut(WIDTH).zip(test.reference.chunks(WIDTH)) {
-                    line[..test.missing].copy_from_slice(&reference[..test.missing]);
+                for (index, (ours, &reference)) in picture.iter_mut().zip(&test.reference).enumerate() {
+                    if is_missing(test.shown, index, reference) {
+                        *ours = reference;
+                    }
                 }
                 let differences = picture.iter().zip(&test.reference).filter(|(a, b)| a != b).count();
                 results.lock().unwrap()[index] = differences;

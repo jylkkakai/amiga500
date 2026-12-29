@@ -533,6 +533,20 @@ fn vertical_blank_interrupts_once_per_frame() {
     assert!((10..=11).contains(&count), "{count}");
 }
 
+/// One more instruction runs after a program asks for an interrupt.
+#[test]
+fn interrupt_comes_right_after_its_request() {
+    // move.w #$2000,sr / move.w #$8004,$dff09c / addq.l #1,d0, several times
+    let mut program = vec![0x46fc, 0x2000, 0x33fc, 0x8004, 0x00df, 0xf09c];
+    program.extend([0x5280; 20]);
+    let mut machine = machine(&program);
+    write_long(&mut machine, 0x64, 0x2000);
+    write_words(&mut machine, 0x2000, &[FOREVER]);
+    set(&mut machine, &[(0x09a, 0xc004)]);
+    machine.run_frame();
+    assert_eq!(machine.cpu.d[0], 1);
+}
+
 #[test]
 fn cia_timer_interrupts_at_its_rate() {
     // Timer A of CIA-A: every 7094 cycles of the E clock is 100 Hz.
@@ -831,6 +845,20 @@ fn late_write_to_a_sprite_pointer_is_lost() {
     // Sprite 0 has the slots $15 and $17. The Copper writes in slot $12 or $14.
     let width = |wait| sprite_lines(0, 200, &[], &[wait, 0xfffe, 0x0122, 0x3400])[2].len();
     assert_eq!([width(0x6611), width(0x6613)], [3, 1]);
+}
+
+/// Sprite 0 reads its words in the slots $15 and $17, if DMA was still on two
+/// clocks before.
+#[test]
+fn sprite_dma_can_stop_between_two_words() {
+    // Pixels of the first word alone are black. Once one word is left out, the
+    // others change places.
+    let swapped = |wait| {
+        let list = [wait, 0xfffe, 0x0096, 0x0020, 0x66c1, 0xfffe, 0x0096, 0x8020];
+        sprite_lines(0, 200, &[(0x1a2, 0)], &list)[3].len() == 1
+    };
+    // The Copper writes in the slots $12, $14 and $16.
+    assert_eq!([0x6611, 0x6613, 0x6615].map(swapped), [false, true, false]);
 }
 
 /// A write to a sprite register shows after the first pixel of its clock if it

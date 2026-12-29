@@ -20,6 +20,7 @@ mod input;
 mod machine;
 mod memory;
 mod paula;
+mod serial;
 mod sprites;
 
 pub use audio::AUDIO_RATE;
