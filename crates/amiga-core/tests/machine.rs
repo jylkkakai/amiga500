@@ -1363,7 +1363,7 @@ fn blits_take_as_long_as_on_the_real_chip() {
 /// The first clock after the start of a small blit at which a register, read by
 /// a program, has a bit in the wanted state.
 fn clock_after_blit(register: u32, bit: u16, wanted: bool) -> u64 {
-    let read_after = |clocks| {
+    let read_after = |clocks: u32| {
         let mut machine = machine(&[FOREVER]);
         set(&mut machine, &[(DMACON, 0x8640), (0x040, 0x0fca), (0x058, 4 << 6 | 4)]);
         let start = machine.hardware.clock();
@@ -1371,7 +1371,7 @@ fn clock_after_blit(register: u32, bit: u16, wanted: bool) -> u64 {
         let value = read(&mut machine, CUSTOM + register);
         (machine.hardware.clock() - start, value & bit != 0)
     };
-    let states = (0..200).map(read_after);
+    let states = (0..200u32).map(read_after);
     states
         .filter(|&(_, state)| state == wanted)
         .map(|(clock, _)| clock)
