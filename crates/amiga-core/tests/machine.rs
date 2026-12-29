@@ -1236,6 +1236,59 @@ fn copper_wait_skip_and_jump_take_their_time() {
     assert_eq!(run(&[0x008a, 0]), [(132, 0xf00), (156, 0x0f0)]);
 }
 
+/// SKIP compares the beam while the next instruction is read, two slots ahead.
+#[test]
+fn copper_skip_compares_late() {
+    let skips = |position: u16| {
+        let list = [
+            0x0180, 0, 0x6441, 0xfffe, 0x0180, 0x0f00, position, 0xffff, 0x0180, 0x0ff0, 0xffff, 0xfffe,
+        ];
+        color_changes(&[], &list)[0].len() == 1
+    };
+    assert!(skips(0x644f));
+    assert!(!skips(0x6451));
+    // The same at the start of a picture, where the list starts in slot 2.
+    let skips = |position: u16| {
+        let list = [
+            position, 0xffff, 0x0180, 0x0ff0, 0x6441, 0xfffe, 0x0180, 0, 0xffff, 0xfffe,
+        ];
+        color_changes(&[], &list)[0].is_empty()
+    };
+    assert!(skips(0x000d));
+    assert!(!skips(0x000f));
+}
+
+/// The Copper sees the new line two clocks late, and WAIT can use slot $e2
+/// although it belongs to the refresh.
+#[test]
+fn copper_waits_across_the_end_of_a_line() {
+    let start = |first: u16, second: u16| {
+        let wait = [0x0180, 0, first, 0xfffe, second, 0xfffe];
+        // Empty moves until the visible part of the line.
+        let list = [&wait[..], &[0x01fe, 0].repeat(12), &[0x0180, 0x0f00, 0xffff, 0xfffe]].concat();
+        color_changes(&[], &list)[1][0].0
+    };
+    let early = start(0x64db, 0x6401);
+    assert_eq!(start(0x64db, 0x64db), early + 4);
+    assert_eq!(start(0x64dd, 0x64dd), early + 4);
+    assert_eq!(start(0x64df, 0x64df), early + 8);
+}
+
+/// The CPU can still change the address of the list while Copper DMA is off.
+#[test]
+fn copper_reads_the_list_address_when_it_jumps() {
+    let mut machine = machine(&[FOREVER]);
+    write_words(&mut machine, 0x2000, &[0x0180, 0x0f00, 0xffff, 0xfffe]);
+    write_words(&mut machine, 0x3000, &[0x0180, 0x00f0, 0xffff, 0xfffe]);
+    set(
+        &mut machine,
+        &[(0x096, 0x0080), (0x080, 0), (0x082, 0x2000), (0x088, 0)],
+    );
+    set(&mut machine, &[(0x082, 0x3000), (0x096, 0x8280)]);
+    machine.run_frame();
+    assert_eq!(line_colors(&machine)[200], 0x0f0);
+}
+
 /// A read that would use slot $e0 uses the one after it.
 #[test]
 fn copper_never_gets_slot_e0() {

@@ -47,6 +47,8 @@ struct Test {
     reference: Vec<u16>,
     /// The reference shows the levels 1 and 2 as black.
     dark_levels_lost: bool,
+    /// Columns at the left that the reference does not show.
+    missing: usize,
     frames: u32,
     right_button: bool,
 }
@@ -73,6 +75,18 @@ fn read_reference(path: &Path) -> (Vec<u16>, bool) {
         .map(|rgb| rgb.iter().fold(0, |color, &value| color << 4 | level(value, old)))
         .collect();
     (colors, old)
+}
+
+/// A few references have a chequered pattern instead of the left edge of the
+/// picture. Returns how wide it is.
+fn missing_columns(reference: &[u16]) -> usize {
+    let chequered = |x: usize| {
+        (0..HEIGHT).all(|y| {
+            let even = ((x + 4) / 8 + (y + 2) / 8).is_multiple_of(2);
+            reference[y * WIDTH + x] == if even { 0x444 } else { 0x222 }
+        })
+    };
+    (0..WIDTH).take_while(|&x| chequered(x)).count()
 }
 
 /// Our colour as the older references would show it.
@@ -119,11 +133,13 @@ fn find_tests(directory: &Path, root: &Path, filter: &str, ecs: bool, tests: &mu
             .filter_map(|line| line.strip_prefix("wait ")?.split(' ').next()?.parse::<u32>().ok())
             .sum();
         let (reference, dark_levels_lost) = read_reference(path);
+        let missing = missing_columns(&reference);
         tests.push(Test {
             name,
             disk,
             reference,
             dark_levels_lost,
+            missing,
             frames: seconds * 50,
             right_button: script.contains("mouse1 press right"),
         });
@@ -198,6 +214,9 @@ fn main() {
                     picture
                         .iter_mut()
                         .for_each(|color| *color = without_dark_levels(*color));
+                }
+                for (line, reference) in picture.chunks_mut(WIDTH).zip(test.reference.chunks(WIDTH)) {
+                    line[..test.missing].copy_from_slice(&reference[..test.missing]);
                 }
                 let differences = picture.iter().zip(&test.reference).filter(|(a, b)| a != b).count();
                 results.lock().unwrap()[index] = differences;

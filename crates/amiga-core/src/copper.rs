@@ -7,31 +7,29 @@ use crate::Hardware;
 /// The Copper gets every other slot, but never this one.
 const FORBIDDEN_SLOT: u16 = 0xe0;
 const LAST_SLOT: u16 = 0xe2;
-/// Slots that pass before the Copper reads its new list, if the CPU or the
-/// start of a picture sends it there.
-const JUMP_SLOTS: u8 = 1;
-const FRAME_JUMP_SLOTS: u8 = 2;
 /// The position that the Copper compares, relative to its slot.
 const COMPARE_AHEAD: u16 = 2;
 
 /// What the Copper does with its next slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
-    /// After a jump, some slots pass and two words are read and thrown away.
-    Jump {
-        slots: u8,
-    },
+    /// After a jump by the CPU or the start of a picture, a word is read and
+    /// thrown away.
+    Jump,
     /// After a jump of its own, the Copper throws away two slots.
     OwnJumpFirst,
     OwnJumpSecond,
     /// Read the first word of an instruction.
     Fetch,
+    /// The same, and compare the beam for the SKIP before it.
+    FetchAfterSkip,
     /// Read the second word.
     Operand,
     /// WAIT and SKIP first let a slot pass.
     PrepareWait,
     PrepareSkip,
-    /// Compare the beam. This too needs a slot that is free.
+    /// Compare the beam. This too needs a slot that is free. SKIP uses one as
+    /// well, but compares later.
     Wait,
     Skip,
     /// Stopped by a write to a protected register, until the next restart.
@@ -44,11 +42,15 @@ pub(crate) struct Copper {
     /// COPCON: may write the registers from $40 up to $7e.
     pub danger: bool,
     pc: u32,
+    /// The list that a jump goes to.
+    list: usize,
     ir: [u16; 2],
     state: State,
     skip_next: bool,
     /// Has to use the slot after the forbidden one.
     late: bool,
+    /// Used that slot in the last clock.
+    after_late: bool,
 }
 
 impl Copper {
@@ -57,26 +59,26 @@ impl Copper {
             locations: [0; 2],
             danger: false,
             pc: 0,
+            list: 0,
             ir: [0; 2],
             state: State::Stopped,
             skip_next: false,
             late: false,
+            after_late: false,
         }
     }
 
-    /// Restarts from list 0 or 1.
+    /// Restarts from list 0 or 1. The Copper takes the address only when it gets
+    /// a slot, so it can still change while DMA is off.
     pub fn jump(&mut self, list: usize) {
-        self.pc = self.locations[list];
-        self.state = State::Jump { slots: JUMP_SLOTS };
+        self.list = list;
+        self.state = State::Jump;
         self.skip_next = false;
     }
 
     /// Restarts from list 0 at the start of a picture.
     pub fn start_frame(&mut self) {
         self.jump(0);
-        self.state = State::Jump {
-            slots: FRAME_JUMP_SLOTS,
-        };
     }
 
     /// Compares the beam with the position of a WAIT or SKIP.
@@ -103,18 +105,25 @@ impl Hardware {
         let h = self.agnus.h;
         // A read that wanted the forbidden slot gets the one after it.
         let late = std::mem::take(&mut self.copper.late);
+        let after_late = std::mem::replace(&mut self.copper.after_late, late);
         if h & 1 != 0 && !late {
             return false;
         }
         match self.copper.state {
             State::Stopped => return false,
-            // The first slot after a jump does not need the bus, except that the
-            // last slot of a line comes too soon after a late read. The second
-            // waits for others, but not for the refresh in that last slot.
+            // In the last slot these wait neither for the bus nor for the
+            // refresh, but it comes too soon after a late read.
+            State::OwnJumpFirst
+            | State::OwnJumpSecond
+            | State::PrepareWait
+            | State::PrepareSkip
+            | State::Wait
+            | State::Skip
+                if h == LAST_SLOT && !after_late => {}
+            // The first slot after a jump never needs the bus.
             State::OwnJumpFirst if h != LAST_SLOT => {}
-            State::OwnJumpSecond if h == LAST_SLOT => {}
             _ if taken => return false,
-            State::Jump { .. } | State::Fetch | State::Operand if h == FORBIDDEN_SLOT => {
+            State::Jump | State::Fetch | State::FetchAfterSkip | State::Operand if h == FORBIDDEN_SLOT => {
                 self.copper.late = true;
                 return true;
             }
@@ -122,22 +131,24 @@ impl Hardware {
             _ => {}
         }
         match self.copper.state {
-            State::Jump { slots } => {
-                self.copper.state = match slots {
-                    1 => State::Fetch,
-                    _ => State::Jump { slots: slots - 1 },
-                };
-                slots <= 2
+            State::Jump => {
+                self.copper.pc = self.copper.locations[self.copper.list];
+                self.copper.state = State::Fetch;
+                true
             }
             State::OwnJumpFirst => {
                 self.copper.state = State::OwnJumpSecond;
                 true
             }
             State::OwnJumpSecond => {
+                self.copper.pc = self.copper.locations[self.copper.list];
                 self.copper.state = State::Fetch;
                 true
             }
-            State::Fetch => {
+            State::Fetch | State::FetchAfterSkip => {
+                if self.copper.state == State::FetchAfterSkip {
+                    self.copper.skip_next = self.copper_condition();
+                }
                 self.copper.ir[0] = self.copper_read();
                 self.copper.state = State::Operand;
                 true
@@ -162,8 +173,7 @@ impl Hardware {
                 false
             }
             State::Skip => {
-                self.copper.skip_next = self.copper_condition();
-                self.copper.state = State::Fetch;
+                self.copper.state = State::FetchAfterSkip;
                 false
             }
             State::Stopped => false,
@@ -177,7 +187,7 @@ impl Hardware {
     }
 
     fn copper_condition(&self) -> bool {
-        let (v, h) = self.agnus.beam(COMPARE_AHEAD);
+        let (v, h) = self.agnus.seen_beam(COMPARE_AHEAD);
         self.copper.beam_reached(v, h) && !(self.copper.waits_for_blitter() && self.blitter.busy)
     }
 
@@ -194,7 +204,7 @@ impl Hardware {
                 if reg == 0x058 {
                     self.started_by_copper();
                 }
-                if let State::Jump { .. } = self.copper.state {
+                if self.copper.state == State::Jump {
                     self.copper.state = State::OwnJumpFirst;
                 }
             }

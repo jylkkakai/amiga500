@@ -120,13 +120,18 @@ impl Agnus {
         (self.long_frame as u16) << 15 | self.v >> 8
     }
 
-    /// The horizontal position is ahead of the DMA slots, and the vertical one
-    /// is late by two clocks.
+    /// The horizontal position is ahead of the DMA slots.
     pub fn vhposr(&self) -> u16 {
-        let (v, h) = self.beam(BEAM_AHEAD);
-        let lines = self.lines();
-        let v = if h < 2 { (v + lines - 1) % lines } else { v };
+        let (v, h) = self.seen_beam(BEAM_AHEAD);
         v << 8 | h
+    }
+
+    /// The position a few clocks from now as registers and the Copper see it:
+    /// the line changes two clocks late.
+    pub fn seen_beam(&self, ahead: u16) -> (u16, u16) {
+        let (v, h) = self.beam(ahead);
+        let lines = self.lines();
+        (if h < 2 { (v + lines - 1) % lines } else { v }, h)
     }
 
     /// The position a few clocks from now.
@@ -158,7 +163,8 @@ impl Agnus {
         if self.v == start {
             self.in_window = true;
         }
-        if self.v == stop {
+        // The last line of a picture always closes it.
+        if self.v == stop || self.v + 1 == self.lines() {
             self.in_window = false;
         }
     }
@@ -333,6 +339,16 @@ mod tests {
             Some((fetches.first()?.0, fetches.last()?.0))
         };
         (0..lines).map(line).collect()
+    }
+
+    #[test]
+    fn last_line_closes_the_window() {
+        let mut agnus = display(0x1000, 0x38, 0xd0);
+        // Line $174, which no picture has.
+        agnus.seen[Late::DiwStop as usize] = 0x74c1;
+        agnus.set_v(agnus.lines() - 2);
+        assert_eq!(fetch_line(&mut agnus).len(), 20);
+        assert_eq!(fetch_line(&mut agnus).len(), 0);
     }
 
     #[test]
