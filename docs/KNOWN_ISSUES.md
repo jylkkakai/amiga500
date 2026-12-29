@@ -40,8 +40,8 @@ mistakes vAmiga has.
   these tests fail. The scripts next to them say that vAmiga has collisions
   turned off by default, and that is probably how the pictures were made.
 - Some vAmigaTS tests still differ from their reference; see the table in
-  `PLAN.md`. About half of the Blitter tests do, probably because of how the
-  Blitter and the CPU share the bus.
+  `PLAN.md`. When a Blitter without priority, the CPU and other DMA all want the
+  bus, the CPU sometimes gets it a few clocks too early or too late.
 - The serial port sends with the right timing, but nothing is connected to it,
   and it never receives.
 - Encoded Amiga Forever ROMs are rejected with a message.

@@ -1360,6 +1360,42 @@ fn blits_take_as_long_as_on_the_real_chip() {
     check(0x07ca, 1, line_sizes, [44, 56, 68, 80, 92, 104]);
 }
 
+/// The first clock after the start of a small blit at which a register, read by
+/// a program, has a bit in the wanted state.
+fn clock_after_blit(register: u32, bit: u16, wanted: bool) -> u64 {
+    let read_after = |clocks| {
+        let mut machine = machine(&[FOREVER]);
+        set(&mut machine, &[(DMACON, 0x8640), (0x040, 0x0fca), (0x058, 4 << 6 | 4)]);
+        let start = machine.hardware.clock();
+        machine.hardware.idle(clocks);
+        let value = read(&mut machine, CUSTOM + register);
+        (machine.hardware.clock() - start, value & bit != 0)
+    };
+    let states = (0..200).map(read_after);
+    states
+        .filter(|&(_, state)| state == wanted)
+        .map(|(clock, _)| clock)
+        .min()
+        .unwrap()
+}
+
+#[test]
+fn blitter_interrupts_two_clocks_after_its_end() {
+    let end = clock_after_blit(DMACONR, 0x4000, false);
+    assert_eq!(clock_after_blit(INTREQR, 0x40, true), end + 2);
+}
+
+#[test]
+fn channels_can_change_during_a_blit() {
+    for clocks in 0..24 {
+        let mut machine = machine(&[FOREVER]);
+        set(&mut machine, &[(DMACON, 0x8240), (0x040, 0x0fca), (0x058, 4 << 6 | 4)]);
+        machine.hardware.idle(clocks);
+        set(&mut machine, &[(0x040, 0x00ca)]);
+        wait_for_blitter(&mut machine);
+    }
+}
+
 #[test]
 fn interlace_alternates_long_and_short_frames() {
     let mut machine = machine(&[FOREVER]);

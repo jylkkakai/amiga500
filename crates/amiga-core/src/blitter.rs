@@ -1,6 +1,6 @@
 //! The Blitter: copies, combines and fills blocks of memory and draws lines.
 
-use crate::agnus::dma;
+use crate::agnus::{dma, LINE_CLOCKS};
 use crate::Hardware;
 
 const USE_A: u16 = 0x800;
@@ -65,11 +65,14 @@ const SEQUENCES: [&[Slot]; 16] = [
 const FILL_SEQUENCES: [&[Slot]; 4] = [&[NO, WD, NO], &[NO, RB, WD, NO], &[RA, WD, NO], &[RA, RB, WD, NO]];
 const LINE_SEQUENCE: &[Slot] = &[NO, RC, NO, WD];
 const LINE_SEQUENCE_WITH_B: &[Slot] = &[NO, RB, NO, RC, Slot::Lost, WD];
-/// Passes after the last dot.
-const LINE_FINAL_SEQUENCE: &[Slot] = &[NO, NO];
-/// Slots between a write to BLTSIZE and the first word. The last of them has to
-/// be free.
+/// Slots between a write to BLTSIZE and the first word, by the CPU and by the
+/// Copper, whose own slot counts too. The last two of them have to be free.
 const START_SLOTS: u8 = 3;
+const COPPER_START_SLOTS: u8 = 5;
+/// Slots that the CPU waits before a Blitter without priority lets it in.
+const CPU_PATIENCE: u8 = 3;
+/// Clocks from the end of `busy` to the interrupt.
+const INTERRUPT_DELAY: u8 = 2;
 
 #[derive(Clone)]
 pub(crate) struct Blitter {
@@ -81,8 +84,10 @@ pub(crate) struct Blitter {
     pub pointers: [u32; 4],
     pub modulos: [i16; 4],
     pub data: [u16; 3],
-    /// What programs and the Copper see.
+    /// What programs see. It ends with the last slot of the last word.
     pub busy: bool,
+    /// What the Copper sees, a clock late.
+    pub busy_for_copper: bool,
     pub zero: bool,
 
     width: u16,
@@ -92,13 +97,12 @@ pub(crate) struct Blitter {
     slot: usize,
     /// Slots to go before the first word.
     delay: u8,
-    /// The Copper started this blit, not the CPU.
-    by_copper: bool,
+    /// Clocks to go before the interrupt.
+    interrupt_delay: u8,
     /// There are slots left, although `busy` may have ended.
     working: bool,
+    /// Only the result of the last word is left to write.
     finishing: bool,
-    /// A slot has been free since the last word.
-    free_seen: bool,
     /// Previous words of A and B, for the shifters.
     previous: [u16; 2],
     b_shifted: u16,
@@ -149,6 +153,7 @@ impl Blitter {
             modulos: [0; 4],
             data: [0; 3],
             busy: false,
+            busy_for_copper: false,
             zero: true,
             width: 0,
             height: 0,
@@ -156,9 +161,8 @@ impl Blitter {
             row: 0,
             slot: 0,
             delay: 0,
-            by_copper: false,
+            interrupt_delay: 0,
             working: false,
-            free_seen: false,
             finishing: false,
             previous: [0; 2],
             b_shifted: 0,
@@ -186,9 +190,7 @@ impl Blitter {
         self.width = if size & 63 == 0 { 64 } else { size & 63 };
         (self.column, self.row, self.slot) = (0, 0, 0);
         self.delay = START_SLOTS;
-        self.by_copper = false;
         self.finishing = false;
-        self.free_seen = false;
         self.previous[A] = 0;
         if self.con0 & USE_B != 0 {
             self.previous[B] = 0;
@@ -204,10 +206,9 @@ impl Blitter {
     fn sequence(&self) -> &'static [Slot] {
         let line = self.con1 & LINE != 0;
         let fill = self.con1 & (FILL_INCLUSIVE | FILL_EXCLUSIVE) != 0;
-        match (line, self.finishing) {
-            (true, true) => LINE_FINAL_SEQUENCE,
-            (true, false) if self.con0 & USE_B != 0 => LINE_SEQUENCE_WITH_B,
-            (true, false) => LINE_SEQUENCE,
+        match line {
+            true if self.con0 & USE_B != 0 => LINE_SEQUENCE_WITH_B,
+            true => LINE_SEQUENCE,
             _ if fill && self.con0 & (USE_C | USE_D) == USE_D => FILL_SEQUENCES[(self.con0 >> 10 & 3) as usize],
             _ => SEQUENCES[(self.con0 >> 8 & 0xf) as usize],
         }
@@ -321,36 +322,48 @@ impl Blitter {
 }
 
 impl Hardware {
-    /// The write to BLTSIZE came from the Copper, whose slot still counts.
+    /// The write to BLTSIZE came from the Copper.
     pub(crate) fn started_by_copper(&mut self) {
-        self.blitter.delay += 1;
-        self.blitter.by_copper = true;
+        self.blitter.delay = COPPER_START_SLOTS;
     }
 
     /// Runs the Blitter for one slot. Returns whether it took the bus.
     pub(crate) fn blitter_slot(&mut self, taken: bool, cpu_waiting: bool) -> bool {
+        self.blitter.busy_for_copper = self.blitter.busy;
+        if self.blitter.interrupt_delay > 0 {
+            self.blitter.interrupt_delay -= 1;
+            if self.blitter.interrupt_delay == 0 {
+                self.paula.intreq |= crate::paula::irq::BLIT;
+            }
+        }
         if !self.blitter.working {
             return false;
         }
         let enabled = self.agnus.dma_enabled(dma::BLITTER);
-        if self.blitter.delay > 0 {
-            if self.blitter.delay > 1 || enabled && !taken {
+        match self.blitter.delay {
+            0 => {}
+            1 if !enabled || taken => return false,
+            2 if taken => return false,
+            _ => {
                 self.blitter.delay -= 1;
+                return false;
             }
-            return false;
         }
         if !enabled {
             return false;
         }
-        let line = self.blitter.con1 & LINE != 0;
-        if self.blitter.finishing && !line {
+        if self.blitter.finishing {
             return self.last_write(taken);
         }
-        // The last slot of a line passes in any case.
-        if taken && !(self.blitter.finishing && self.blitter.slot == 1) {
+        // A program may have changed the channels, which makes the sequence shorter.
+        let sequence = self.blitter.sequence();
+        let slot = sequence.get(self.blitter.slot).copied().unwrap_or(Slot::Idle);
+        if taken {
+            if cpu_waiting {
+                self.count_other_dma(slot);
+            }
             return false;
         }
-        let slot = self.blitter.sequence()[self.blitter.slot];
         let free = match slot {
             Slot::Idle => true,
             Slot::Write => self.blitter.pending.is_none(),
@@ -358,16 +371,13 @@ impl Hardware {
             _ => false,
         };
         if free {
-            if self.blitter.finishing && !self.blitter.by_copper {
-                self.end_busy();
-            }
             self.blitter.cpu_waits = 0;
             self.finish_slot();
             return false;
         }
         // Unless it has priority, the Blitter lets the CPU in after three slots.
         if cpu_waiting {
-            if self.agnus.dmacon & dma::BLITTER_NASTY == 0 && self.blitter.cpu_waits == 3 {
+            if self.agnus.dmacon & dma::BLITTER_NASTY == 0 && self.blitter.cpu_waits == CPU_PATIENCE {
                 self.blitter.cpu_waits = 0;
                 return false;
             }
@@ -384,23 +394,29 @@ impl Hardware {
         true
     }
 
-    /// After the last word, its result takes the first free slot from the second
-    /// one on. The Blitter is done at the first free slot of all, or one later if
-    /// the Copper started it. It does not wait for the write.
+    /// Other DMA makes the CPU wait too. If that comes first, the CPU is next,
+    /// but not after the last slot of a line, unless the Blitter wants to write.
+    /// This follows from tests; the reason is not known.
+    fn count_other_dma(&mut self, slot: Slot) {
+        let writes = slot == Slot::Write && self.blitter.pending.is_some();
+        let last = self.agnus.h == LINE_CLOCKS - 1;
+        self.blitter.cpu_waits = match self.blitter.cpu_waits {
+            0 if last && !writes => 0,
+            0 => CPU_PATIENCE,
+            waits => CPU_PATIENCE.min(waits + 1),
+        };
+    }
+
+    /// The result of the last word is written in the first free slot, but not in
+    /// the very next one.
     fn last_write(&mut self, taken: bool) -> bool {
-        let first = self.blitter.slot == 0;
-        let done = self.blitter.free_seen;
-        let writes = !first && !taken && self.blitter.pending.is_some();
-        if writes || done {
-            self.write_pending();
+        let first = std::mem::replace(&mut self.blitter.slot, 1) == 0;
+        if first || taken {
+            return false;
         }
-        self.blitter.slot = 1;
-        self.blitter.free_seen |= !taken;
-        if done || self.blitter.free_seen && !self.blitter.by_copper {
-            self.end_busy();
-        }
-        self.blitter.working = !done;
-        writes
+        self.write_pending();
+        self.blitter.working = false;
+        true
     }
 
     fn write_pending(&mut self) {
@@ -426,30 +442,25 @@ impl Hardware {
         let line = blitter.con1 & LINE != 0;
         blitter.slot += 1;
         // A line is worked out between its read and its write.
-        if line && !blitter.finishing && blitter.slot + 1 == blitter.sequence().len() {
+        if line && blitter.slot + 1 == blitter.sequence().len() {
             blitter.compute_dot();
         }
         if blitter.slot < blitter.sequence().len() {
             return;
         }
         blitter.slot = 0;
-        if blitter.finishing {
-            blitter.working = false;
-            self.end_busy();
-        } else if line {
+        let last = if line {
             blitter.row += 1;
-            blitter.finishing = blitter.row == blitter.height;
+            blitter.row == blitter.height
         } else {
             blitter.compute();
-            if blitter.next_word() {
-                blitter.finishing = true;
-            }
-        }
-    }
-
-    fn end_busy(&mut self) {
-        if std::mem::take(&mut self.blitter.busy) {
-            self.paula.intreq |= crate::paula::irq::BLIT;
+            blitter.next_word()
+        };
+        if last {
+            blitter.finishing = blitter.pending.is_some();
+            blitter.working = blitter.finishing;
+            blitter.busy = false;
+            blitter.interrupt_delay = INTERRUPT_DELAY;
         }
     }
 }

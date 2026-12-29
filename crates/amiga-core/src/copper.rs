@@ -188,7 +188,7 @@ impl Hardware {
 
     fn copper_condition(&self) -> bool {
         let (v, h) = self.agnus.seen_beam(COMPARE_AHEAD);
-        self.copper.beam_reached(v, h) && !(self.copper.waits_for_blitter() && self.blitter.busy)
+        self.copper.beam_reached(v, h) && !(self.copper.waits_for_blitter() && self.blitter.busy_for_copper)
     }
 
     fn copper_execute(&mut self) {
