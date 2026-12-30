@@ -1,7 +1,8 @@
 # amiga500
 
-An Amiga 500 emulator. Early development: it boots Kickstart 1.3 and
-Workbench 1.3 from ADF disks, with sound, keyboard, mouse and joystick.
+An Amiga 500 emulator. Early development: it runs Workbench 1.3 and
+many games and demos, with sound, keyboard, mouse and joystick. See
+[what was tried](docs/GAMES.md) and the [known issues](docs/KNOWN_ISSUES.md).
 
 ## Target machine
 
@@ -25,6 +26,15 @@ you must supply your own. Please do not attach them to issues or pull requests.
 
 This project is not affiliated with the owners of the Amiga trademarks.
 
+## Download for Windows
+
+Get the zip file from the [releases](https://github.com/jylkkakai/amiga500/releases)
+and unpack it. Put your Kickstart 1.3 ROM in the `roms` folder as `kick13.rom` and
+start `amiga500.exe`. Then drop a disk file on the window, or on the program itself.
+
+Windows may warn that the program is from an unknown publisher, because it is not
+signed. [Running](#running) tells about the keys and about saving.
+
 ## Building and testing
 
 Needs a current stable Rust.
@@ -38,7 +48,7 @@ Without the downloaded data the CPU suite is skipped.
 
 ## Running
 
-Put your Kickstart 1.3 ROM at `roms/kick13.rom`, then:
+From the source: put your Kickstart 1.3 ROM at `roms/kick13.rom`, then:
 
 ```sh
 cargo run --release -- "disks/Workbench 1.3/workbench13.adf"

@@ -1,0 +1,45 @@
+name: Release
+
+# A tag such as v0.1.0 makes a draft release, to be looked at and published by hand.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: The tag must fit the version
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Build
+        run: cargo build --release --locked -p amiga-desktop --target x86_64-pc-windows-msvc
+        env:
+          # No Visual C++ runtime to install.
+          RUSTFLAGS: -C target-feature=+crt-static
+      - name: Pack
+        run: |
+          folder=amiga500-$GITHUB_REF_NAME-windows
+          mkdir -p $folder/roms $folder/disks
+          cp target/x86_64-pc-windows-msvc/release/amiga-desktop.exe $folder/amiga500.exe
+          cp LICENSE $folder/LICENSE.txt
+          cp scripts/release-readme.txt $folder/README.txt
+          echo "Put your Kickstart 1.3 ROM here, as kick13.rom." > "$folder/roms/ROM goes here.txt"
+          echo "A place for your ADF and DMS files." > "$folder/disks/Disks go here.txt"
+          PYTHONUTF8=1 python scripts/licenses.py > $folder/THIRD-PARTY-LICENSES.txt
+          7z a $folder.zip $folder
+          sha256sum $folder.zip > $folder.zip.sha256
+      - name: Make a draft release
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "" amiga500-*.zip amiga500-*.sha256
+        env:
+          GH_TOKEN: ${{ github.token }}

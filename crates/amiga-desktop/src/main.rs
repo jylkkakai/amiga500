@@ -21,7 +21,8 @@ usage: amiga-desktop [options] [disk.adf]
 Changes to a disk are saved next to it, as disk.changed.adf, and used the next
 time. The original file is never written to. States are saved as disk.state.
 
-  --rom FILE          Kickstart ROM (default: roms/kick13.rom)
+  --rom FILE          Kickstart ROM (default: roms/kick13.rom, here or
+                      next to this program)
   --write-protect     do not let the Amiga write to the disk
   --mouse-speed N     higher is faster (default: 0.8)
   --no-sound          stay silent
@@ -41,7 +42,7 @@ In the window:
   Windows and Menu    left and right Amiga key (or Page Up and Page Down)";
 
 struct Options {
-    rom: PathBuf,
+    rom: Option<PathBuf>,
     disk: Option<PathBuf>,
     write_protect: bool,
     mouse_speed: f64,
@@ -53,7 +54,7 @@ struct Options {
 /// Returns `None` if the user asked for help.
 fn parse_options() -> Result<Option<Options>, String> {
     let mut options = Options {
-        rom: "roms/kick13.rom".into(),
+        rom: None,
         disk: None,
         write_protect: false,
         mouse_speed: 0.8,
@@ -65,7 +66,7 @@ fn parse_options() -> Result<Option<Options>, String> {
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
-            "--rom" => options.rom = value()?.into(),
+            "--rom" => options.rom = Some(value()?.into()),
             "--write-protect" => options.write_protect = true,
             "--mouse-speed" => {
                 let text = value()?;
@@ -87,14 +88,46 @@ fn parse_options() -> Result<Option<Options>, String> {
     Ok(Some(options))
 }
 
+const ROM: &str = "roms/kick13.rom";
+
+/// The usual place of the ROM. The folder that a program starts in is another
+/// one when a disk is dropped on its icon.
+fn find_rom() -> Result<PathBuf, String> {
+    let program = std::env::current_exe().unwrap_or_default();
+    let places = [PathBuf::from(ROM), program.with_file_name(ROM)];
+    places.into_iter().find(|rom| rom.exists()).ok_or(format!(
+        "there is no Kickstart ROM.\n\n\
+         The emulator needs a Kickstart 1.3 ROM from an Amiga 500, which cannot be\n\
+         included. Save yours as {}",
+        program.with_file_name("roms").join("kick13.rom").display()
+    ))
+}
+
+/// Keeps the message on the screen if the console closes with this program, as
+/// it does after a double click.
+#[cfg(windows)]
+fn wait_for_reader() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, len: u32) -> u32;
+    }
+    let mut list = [0; 2];
+    // SAFETY: the function writes at most the two numbers there is room for.
+    if unsafe { GetConsoleProcessList(list.as_mut_ptr(), 2) } == 1 {
+        eprintln!("\nPress Enter to close this window.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+}
+
 fn run() -> Result<(), String> {
     let Some(options) = parse_options()? else {
         println!("{USAGE}");
         return Ok(());
     };
-    let rom = std::fs::read(&options.rom)
-        .map_err(|error| format!("cannot read the Kickstart ROM {}: {error}", options.rom.display()))?;
-    let mut machine = Machine::new(&rom).map_err(|error| format!("{}: {error}", options.rom.display()))?;
+    let path = options.rom.map_or_else(find_rom, Ok)?;
+    let rom =
+        std::fs::read(&path).map_err(|error| format!("cannot read the Kickstart ROM {}: {error}", path.display()))?;
+    let mut machine = Machine::new(&rom).map_err(|error| format!("{}: {error}", path.display()))?;
     let mut drive = DiskFile::new(options.write_protect);
     if let Some(path) = &options.disk {
         drive.insert_set(&mut machine, path)?;
@@ -122,6 +155,8 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("error: {message}");
+            #[cfg(windows)]
+            wait_for_reader();
             ExitCode::FAILURE
         }
     }
