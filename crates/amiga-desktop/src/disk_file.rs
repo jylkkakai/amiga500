@@ -58,7 +58,7 @@ fn read_disk(path: &Path) -> Result<Disk, String> {
     let source = if changed.exists() { &changed } else { path };
     let describe = |error: &dyn std::fmt::Display| format!("{}: {error}", source.display());
     let adf = std::fs::read(source).map_err(|error| describe(&error))?;
-    Disk::from_adf(&adf).map_err(|error| describe(&error))
+    Disk::from_image(&adf).map_err(|error| describe(&error))
 }
 
 /// The disks that belong together because their names differ only in a last
@@ -202,7 +202,7 @@ impl DiskFile {
             return Ok(());
         };
         let now = read_disk(path)?;
-        if now.adf() != disk.adf() {
+        if now.image() != disk.image() {
             *disk = now;
         }
         disk.set_write_protected(self.write_protect);
@@ -224,7 +224,7 @@ impl DiskFile {
         if !disk.take_changed() {
             return Ok(());
         }
-        write_file(&changed_path(path), disk.adf())
+        write_file(&changed_path(path), &disk.image())
     }
 }
 

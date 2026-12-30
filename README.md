@@ -61,7 +61,9 @@ Two ways to save a game, besides its own:
   does not undo what was written on the disk in the meantime.
 - F12 with D inserts `Game save disk.adf`, for games that want a disk of their own
   to save on. The first time, this makes an empty formatted disk. End goes back to
-  the disks of the game.
+  the disks of the game. Some games want to format the disk themselves first. If
+  they do that in a format of their own, the file becomes an extended ADF
+  (`UAE-1ADF`), which is larger.
 
 On Linux, building needs the ALSA headers (`libasound2-dev`).
 

@@ -16,16 +16,34 @@ pub(crate) const MFM_BITS: usize = MFM_TRACK * 8;
 const SYNC: u16 = 0x4489;
 const DATA_BITS: u32 = 0x5555_5555;
 
+/// Extended ADF images start with this, two bytes of zeros and the number of
+/// tracks. Then every track has a header: its type in 4 bytes, the bytes it
+/// takes in the file in 4, and its length in bits in 4. The tracks follow.
+const EXTENDED: &[u8] = b"UAE-1ADF";
+const EXTENDED_HEADER: usize = 12;
+const TRACK_HEADER: usize = 12;
+const NORMAL: u32 = 0;
+const RAW: u32 = 1;
+
 #[derive(Debug, PartialEq, Eq)]
-pub struct DiskError(usize);
+pub enum DiskError {
+    /// The size in bytes, which is not that of an ADF image.
+    Size(usize),
+    /// The extended image ends too early.
+    TooShort,
+    /// The number of a track of a kind or length that is not supported.
+    Track(usize),
+}
 
 impl fmt::Display for DiskError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(
-            f,
-            "a disk image must have {ADF_SIZE} bytes, but this file has {}",
-            self.0
-        )
+        match self {
+            DiskError::Size(size) => {
+                write!(f, "a disk image must have {ADF_SIZE} bytes, but this file has {size}")
+            }
+            DiskError::TooShort => write!(f, "the disk image is not complete"),
+            DiskError::Track(track) => write!(f, "track {track} of the disk image is of a kind that is not supported"),
+        }
     }
 }
 
@@ -46,7 +64,7 @@ saved!(struct Disk { sectors, tracks, write_protected, changed });
 impl Disk {
     pub fn from_adf(adf: &[u8]) -> Result<Disk, DiskError> {
         if adf.len() != ADF_SIZE {
-            return Err(DiskError(adf.len()));
+            return Err(DiskError::Size(adf.len()));
         }
         Ok(Disk {
             sectors: adf.to_vec(),
@@ -61,7 +79,75 @@ impl Disk {
         Disk::from_adf(&format(name)).expect("the size is right")
     }
 
-    /// The contents as an ADF image, including everything written so far.
+    /// Reads a plain or an extended ADF image.
+    pub fn from_image(image: &[u8]) -> Result<Disk, DiskError> {
+        if !image.starts_with(EXTENDED) {
+            return Disk::from_adf(image);
+        }
+        let part = |start: usize, len: usize| {
+            let end = start.checked_add(len).ok_or(DiskError::TooShort)?;
+            image.get(start..end).ok_or(DiskError::TooShort)
+        };
+        // The drive does not reach tracks after the last.
+        let count = (long(part(8, 4)?) & 0xffff) as usize;
+        if count < TRACKS {
+            return Err(DiskError::Track(count));
+        }
+        let mut disk = Disk::from_adf(&vec![0; ADF_SIZE])?;
+        let mut start = EXTENDED_HEADER + count * TRACK_HEADER;
+        for track in 0..TRACKS {
+            let header = part(EXTENDED_HEADER + track * TRACK_HEADER, TRACK_HEADER)?;
+            // The upper half is reserved.
+            let kind = long(&header[..4]) & 0xffff;
+            let (len, bits) = (long(&header[4..8]) as usize, long(&header[8..]) as usize);
+            let data = part(start, len)?;
+            start += len;
+            match (kind, len, bits) {
+                (NORMAL, TRACK, _) => disk.sectors[track * TRACK..][..TRACK].copy_from_slice(data),
+                (RAW, MFM_TRACK, MFM_BITS) => {
+                    disk.tracks[track] = Some(data.to_vec());
+                    disk.finish_write(track);
+                }
+                (RAW, 0, _) => disk.tracks[track] = Some(vec![0; MFM_TRACK]),
+                _ => return Err(DiskError::Track(track)),
+            }
+        }
+        disk.changed = false;
+        Ok(disk)
+    }
+
+    /// Everything on the disk: an ADF image if that can hold it, or else an
+    /// extended one. Some games write tracks in a format of their own.
+    pub fn image(&self) -> Vec<u8> {
+        let raw: Vec<Option<&Vec<u8>>> = (0..TRACKS).map(|track| self.raw_track(track)).collect();
+        if raw.iter().all(Option::is_none) {
+            return self.sectors.clone();
+        }
+        let mut image = EXTENDED.to_vec();
+        image.extend((TRACKS as u32).to_be_bytes());
+        for mfm in &raw {
+            let (kind, len) = mfm.map_or((NORMAL, TRACK), |mfm| (RAW, mfm.len()));
+            // Normal tracks have the length of their data here.
+            for value in [kind, len as u32, len as u32 * 8] {
+                image.extend(value.to_be_bytes());
+            }
+        }
+        for (mfm, sectors) in raw.iter().zip(self.sectors.chunks(TRACK)) {
+            image.extend(mfm.map_or(sectors, |mfm| mfm));
+        }
+        image
+    }
+
+    /// The MFM code of a track if its sectors are not all there is to it.
+    fn raw_track(&self, track: usize) -> Option<&Vec<u8>> {
+        let mfm = self.tracks[track].as_ref()?;
+        // Quick for tracks that have only been read.
+        let untouched = *mfm == encode_track(track as u8, &self.sectors[track * TRACK..][..TRACK]);
+        (!untouched && !is_normal(&decode_track(track as u8, mfm))).then_some(mfm)
+    }
+
+    /// The sectors as a plain ADF image, including everything written so far
+    /// except tracks in other formats.
     pub fn adf(&self) -> &[u8] {
         &self.sectors
     }
@@ -98,7 +184,9 @@ impl Disk {
     /// cannot be read keep their old contents in the ADF image.
     pub(crate) fn finish_write(&mut self, track: usize) {
         let Some(mfm) = &self.tracks[track] else { return };
-        for (sector, data) in decode_track(track as u8, mfm) {
+        let found = decode_track(track as u8, mfm);
+        self.changed |= !is_normal(&found);
+        for (sector, data) in found {
             let target = &mut self.sectors[track * TRACK + sector * SECTOR..][..SECTOR];
             if target != data {
                 target.copy_from_slice(&data);
@@ -220,6 +308,11 @@ fn join(longs: &[u32]) -> Vec<u8> {
         .collect()
 }
 
+/// Whether all sectors of a track have been found.
+fn is_normal(found: &[(usize, Vec<u8>)]) -> bool {
+    (0..SECTORS).all(|sector| found.iter().any(|&(number, _)| number == sector))
+}
+
 /// Finds all intact sectors of a track, at any bit position.
 fn decode_track(track: u8, mfm: &[u8]) -> Vec<(usize, Vec<u8>)> {
     let mut sectors = Vec::new();
@@ -311,6 +404,54 @@ mod tests {
 
     #[test]
     fn rejects_other_sizes() {
-        assert_eq!(Disk::from_adf(&[0; 100]).err(), Some(DiskError(100)));
+        assert_eq!(Disk::from_adf(&[0; 100]).err(), Some(DiskError::Size(100)));
+    }
+
+    #[test]
+    fn tracks_in_other_formats_survive() {
+        let mut disk = Disk::from_adf(&pattern()).unwrap();
+        assert!(disk.image() == pattern(), "a plain image is enough");
+        // Track 3 gets one long block without the usual sectors.
+        for position in 0..MFM_BITS {
+            disk.write_bit(3, position, position % 5 == 0);
+        }
+        disk.finish_write(3);
+        assert!(disk.take_changed());
+        let image = disk.image();
+        assert!(image.starts_with(EXTENDED));
+        let mut copy = Disk::from_image(&image).unwrap();
+        assert!(!copy.take_changed());
+        assert!((0..MFM_BITS).all(|position| copy.read_bit(3, position) == (position % 5 == 0)));
+        for track in [0, 2, 4, 159] {
+            assert_eq!(
+                copy.adf()[track * TRACK..][..TRACK],
+                pattern()[track * TRACK..][..TRACK]
+            );
+        }
+        assert!(copy.image() == image);
+
+        // With normal sectors again, the plain image is back.
+        let mfm = encode_track(3, &pattern()[3 * TRACK..][..TRACK]);
+        let mut source = Head { mfm: &mfm, position: 0 };
+        for position in 0..MFM_BITS {
+            copy.write_bit(3, position, source.bits(1) == 1);
+        }
+        copy.finish_write(3);
+        assert!(copy.image() == pattern());
+    }
+
+    #[test]
+    fn rejects_broken_extended_images() {
+        let mut disk = Disk::from_adf(&pattern()).unwrap();
+
+        disk.tracks[3] = Some(vec![0; MFM_TRACK]);
+        let image = disk.image();
+        for len in [8, 11, 12, 100, image.len() - 1] {
+            assert_eq!(Disk::from_image(&image[..len]).err(), Some(DiskError::TooShort));
+        }
+        let mut other = image.clone();
+        // The length in bits of track 3.
+        other[EXTENDED_HEADER + 3 * TRACK_HEADER + 11] ^= 8;
+        assert_eq!(Disk::from_image(&other).err(), Some(DiskError::Track(3)));
     }
 }

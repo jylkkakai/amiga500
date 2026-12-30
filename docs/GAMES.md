@@ -7,7 +7,7 @@ need a person. No game showed wrong graphics, and only Populous got stuck.
 | Game | Got as far as |
 |---|---|
 | Alien Breed II | Title and credits, after a disk change |
-| Cannon Fodder | First mission |
+| Cannon Fodder | First mission; saving and loading, see below |
 | Cannon Fodder Christmas Special | In the game |
 | Cannon Fodder 2 | Options before the game; not started yet |
 | Championship Manager | First menu |
@@ -44,3 +44,13 @@ interrupt routine clears the same bit. The loop sees the bit only if it reads in
 the few clocks before the interrupt is taken. With the mouse still, every
 picture takes exactly the same time, so the loop can miss it for ever. Moving the
 mouse changes the timing. Whether a real A500 gets stuck here too is not known.
+
+## Cannon Fodder: saving
+
+The game needs a disk in its own format:
+
+1. Choose Save on the hill, then Format.
+2. Press F12 with D for the save disk, wait three seconds and choose OK, then Yes.
+   Formatting takes about three minutes, once.
+3. When the game asks for disk 2, press End twice: the first press is disk 1.
+4. Choose Save again, insert the save disk again, and type a name.
