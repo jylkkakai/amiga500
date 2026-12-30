@@ -2,7 +2,7 @@
 
 How far each game got on an A500 with 512 KB chip and 512 KB slow memory. Most
 were played by a script and checked by still pictures, so sound and feel still
-need a person. No game crashed or showed wrong graphics.
+need a person. No game showed wrong graphics, and only Populous got stuck.
 
 | Game | Got as far as |
 |---|---|
@@ -27,7 +27,20 @@ need a person. No game crashed or showed wrong graphics.
 | The Secret of Monkey Island | First scene |
 | Pinball Dreams | On the Ignition table |
 | Pinball Fantasies | Choice of a table |
+| Populous | In the tutorial game; see below |
+| Populous II | First battle, then a question about the manual |
 | The Settlers | Question about the manual |
 | Syndicate | First mission |
 | Turrican II | First level |
 | Wings | Flight school, after two disk changes |
+
+## Populous: black screen after the menu
+
+The screen can stay black after a choice in the menu. Moving the mouse gets it
+going again.
+
+The game waits for the vertical blank by reading INTREQR in a loop, but its own
+interrupt routine clears the same bit. The loop sees the bit only if it reads in
+the few clocks before the interrupt is taken. With the mouse still, every
+picture takes exactly the same time, so the loop can miss it for ever. Moving the
+mouse changes the timing. Whether a real A500 gets stuck here too is not known.
