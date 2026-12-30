@@ -70,6 +70,7 @@ starts at $38 and has no such lines.
 | Demo | Result |
 |---|---|
 | Ray of Hope 2 (Majic 12) | Runs to the end; the same scenes as in a video of the demo |
+| Enigma (Phenomena), Arte (Sanity), State of the Art (Spaceballs), Global Trash (The Silents) | The first two minutes look right; from DMS files |
 | Eon, party version (The Black Lotus) | Runs to the end with the disk change; no reference compared |
 
 Eon asks for disk 2 with a small disk picture in the corner. Without a quick

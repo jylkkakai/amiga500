@@ -14,6 +14,7 @@ mod custom;
 mod denise;
 mod disk;
 mod disk_dma;
+mod dms;
 mod drive;
 mod hardware;
 mod input;

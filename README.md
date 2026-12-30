@@ -44,7 +44,7 @@ Put your Kickstart 1.3 ROM at `roms/kick13.rom`, then:
 cargo run --release -- "disks/Workbench 1.3/workbench13.adf"
 ```
 
-You can also drop an ADF file on the window. Click to give the mouse to the
+You can also drop an ADF or DMS file on the window. Click to give the mouse to the
 Amiga, and press F12 to get it back; `--mouse-speed` changes its speed. Changes to a disk
 are saved next to it as `workbench13.changed.adf`; the original file is never
 written to.

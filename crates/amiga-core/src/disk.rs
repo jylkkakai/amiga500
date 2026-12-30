@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::dms;
 use crate::saved::saved;
 
 const SECTOR: usize = 512;
@@ -33,6 +34,10 @@ pub enum DiskError {
     TooShort,
     /// The number of a track of a kind or length that is not supported.
     Track(usize),
+    /// A check sum in a DMS file is wrong: that of a track, or of the file header.
+    Damaged(Option<usize>),
+    /// A DMS file that needs a password.
+    Encrypted,
 }
 
 impl fmt::Display for DiskError {
@@ -43,6 +48,9 @@ impl fmt::Display for DiskError {
             }
             DiskError::TooShort => write!(f, "the disk image is not complete"),
             DiskError::Track(track) => write!(f, "track {track} of the disk image is of a kind that is not supported"),
+            DiskError::Damaged(Some(track)) => write!(f, "track {track} of the DMS file is damaged"),
+            DiskError::Damaged(None) => write!(f, "the DMS file is damaged"),
+            DiskError::Encrypted => write!(f, "DMS files with a password are not supported"),
         }
     }
 }
@@ -79,8 +87,11 @@ impl Disk {
         Disk::from_adf(&format(name)).expect("the size is right")
     }
 
-    /// Reads a plain or an extended ADF image.
+    /// Reads a plain or an extended ADF image, or a DMS file.
     pub fn from_image(image: &[u8]) -> Result<Disk, DiskError> {
+        if image.starts_with(dms::MAGIC) {
+            return Disk::from_adf(&dms::unpack(image)?);
+        }
         if !image.starts_with(EXTENDED) {
             return Disk::from_adf(image);
         }

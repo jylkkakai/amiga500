@@ -30,7 +30,7 @@ time. The original file is never written to. States are saved as disk.state.
   --help              show this text
 
 In the window:
-  drop an ADF file    insert that disk
+  drop a disk file    insert that disk (ADF or DMS)
   End                 next disk, if there are Game A.adf, Game B.adf and so on
   arrows, right Ctrl  joystick and its button, besides being Amiga keys
   click               give the mouse to the Amiga
