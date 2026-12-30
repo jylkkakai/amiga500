@@ -24,7 +24,8 @@ pub enum Command {
     MouseMove(i32, i32),
     MouseButtons([bool; 2]),
     Joystick(Joystick),
-    Insert(PathBuf),
+    /// One disk, or the disks for both drives.
+    Insert(Vec<PathBuf>),
     NextDisk,
     SaveDisk,
     Eject,
@@ -168,8 +169,8 @@ impl Worker {
             Command::MouseMove(x, y) => hardware.move_mouse(x, y),
             Command::MouseButtons([left, right]) => hardware.set_mouse_buttons(left, right),
             Command::Joystick(joystick) => hardware.set_joystick(joystick),
-            Command::Insert(path) => {
-                let result = self.drives.insert_set(&mut self.machine, &path);
+            Command::Insert(paths) => {
+                let result = self.drives.insert_all(&mut self.machine, paths);
                 self.report(result);
             }
             Command::NextDisk => {

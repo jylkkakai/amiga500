@@ -104,6 +104,16 @@ fn disk_set(path: &Path, exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     }
 }
 
+/// Puts disks of one set in their order. Windows gives files that are dropped
+/// together in any order.
+pub fn sort_set(disks: &mut [PathBuf]) {
+    let Some(first) = disks.first() else { return };
+    let set = disk_set(first, Path::exists);
+    if disks.iter().all(|disk| set.contains(disk)) {
+        disks.sort_by_key(|disk| set.iter().position(|other| other == disk));
+    }
+}
+
 impl DiskFile {
     pub fn new(number: usize, write_protect: bool) -> DiskFile {
         DiskFile {

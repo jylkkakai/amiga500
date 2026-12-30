@@ -23,7 +23,8 @@ Keys
   F12+S, F12+L        save the state of the game, or go back to it
   F12+D               insert a save disk, which is made the first time
 
-To start with two drives, select two disk files and drop them on amiga500.exe.
+To start with two drives, select two disk files and drop them together on
+amiga500.exe, or on its window when that has no disk yet.
 
 Changes to a disk are saved next to it, as Game.changed.adf. The original file is
 never written to.

@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,10 @@ use crate::picture::{Picture, HEIGHT, WIDTH};
 
 /// How often to look for a new picture.
 const POLL: Duration = Duration::from_millis(4);
+
+/// Files that are dropped together come one by one, with no more than this between
+/// them.
+const DROP_TIME: Duration = Duration::from_millis(100);
 
 type Screen = Surface<Rc<Window>, Rc<Window>>;
 
@@ -49,6 +54,9 @@ struct App {
     mouse_speed: f64,
     /// Mouse movement too small to pass on yet.
     movement: [f64; 2],
+    /// Files dropped just now, and the time of the last.
+    dropped: Vec<PathBuf>,
+    last_drop: Instant,
     screen: Option<(Rc<Window>, Screen)>,
     error: Option<Box<dyn Error>>,
 }
@@ -67,6 +75,8 @@ pub fn run(emulator: Emulator, mouse_speed: f64) -> Result<(), Box<dyn Error>> {
         buttons: [false; 2],
         mouse_speed,
         movement: [0.0; 2],
+        dropped: Vec::new(),
+        last_drop: Instant::now(),
         screen: None,
         error: None,
     };
@@ -267,7 +277,10 @@ impl ApplicationHandler for App {
                 self.mouse_button(button, state == ElementState::Pressed);
             }
             WindowEvent::Focused(false) => self.lose_focus(),
-            WindowEvent::DroppedFile(path) => self.emulator.send(Command::Insert(path)),
+            WindowEvent::DroppedFile(path) => {
+                self.dropped.push(path);
+                self.last_drop = Instant::now();
+            }
             WindowEvent::RedrawRequested => {
                 if let Err(error) = self.draw() {
                     self.fail(event_loop, error);
@@ -305,6 +318,9 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.emulator.has_ended() {
             event_loop.exit();
+        }
+        if !self.dropped.is_empty() && self.last_drop.elapsed() >= DROP_TIME {
+            self.emulator.send(Command::Insert(std::mem::take(&mut self.dropped)));
         }
         self.update();
         event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + POLL));

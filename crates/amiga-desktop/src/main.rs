@@ -87,7 +87,6 @@ fn parse_options() -> Result<Option<Options>, String> {
             }
             "--help" | "-h" => return Ok(None),
             _ if arg.starts_with('-') => return Err(format!("unknown option {arg}\n\n{USAGE}")),
-            _ if options.disks.len() == 2 => return Err("there are only two disk drives".into()),
             _ => options.disks.push(arg.into()),
         }
     }
@@ -97,11 +96,13 @@ fn parse_options() -> Result<Option<Options>, String> {
 const ROM: &str = "roms/kick13.rom";
 
 /// The usual place of the ROM. The folder that a program starts in is another
-/// one when a disk is dropped on its icon.
+/// one when a disk is dropped on its icon, so this also looks next to the program
+/// and in the folders around it, which is where it is when built from the source.
 fn find_rom() -> Result<PathBuf, String> {
     let program = std::env::current_exe().unwrap_or_default();
-    let places = [PathBuf::from(ROM), program.with_file_name(ROM)];
-    places.into_iter().find(|rom| rom.exists()).ok_or(format!(
+    let around = program.ancestors().skip(1).map(|folder| folder.join(ROM));
+    let mut places = std::iter::once(PathBuf::from(ROM)).chain(around);
+    places.find(|rom| rom.exists()).ok_or(format!(
         "there is no Kickstart ROM.\n\n\
          The emulator needs a Kickstart 1.3 ROM from an Amiga 500, which cannot be\n\
          included. Save yours as {}",
@@ -135,14 +136,10 @@ fn run() -> Result<(), String> {
         std::fs::read(&path).map_err(|error| format!("cannot read the Kickstart ROM {}: {error}", path.display()))?;
     let mut machine = Machine::new(&rom).map_err(|error| format!("{}: {error}", path.display()))?;
     let mut drives = Drives::new(options.write_protect);
-    if options.second_drive || options.disks.len() == 2 {
+    if options.second_drive {
         drives.connect_second(&mut machine);
     }
-    for (number, path) in options.disks.iter().enumerate() {
-        drives.select(&mut machine, number)?;
-        drives.insert_set(&mut machine, path)?;
-    }
-    drives.select(&mut machine, 0)?;
+    drives.insert_all(&mut machine, options.disks)?;
     let Some(path) = options.screenshot else {
         let emulator = Emulator::start(machine, drives, options.sound);
         return window::run(emulator, options.mouse_speed).map_err(|error| error.to_string());

@@ -66,7 +66,8 @@ press End for the next one. It goes in after three seconds.
 Hold F12 and press 2 to connect a second disk drive, DF1. The next disk of the
 program goes into it at once, and from then on dropping a file, End, F11 and F12
 with D change the disk in DF1; F12 with 1 goes back to DF0. To have both drives from
-the start, give two disks:
+the start, drop two disk files at once on the program or on its empty window, or give
+two disks:
 
 ```sh
 cargo run --release -- "Game A.adf" "Game B.adf"

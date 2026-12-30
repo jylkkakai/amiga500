@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use amiga_core::Machine;
 
-use crate::disk_file::{file_name, write_file, DiskFile};
+use crate::disk_file::{file_name, sort_set, write_file, DiskFile};
 
 pub struct Drives {
     files: [DiskFile; 2],
@@ -61,6 +61,31 @@ impl Drives {
     pub fn insert_set(&mut self, machine: &mut Machine, path: &Path) -> Result<(), String> {
         let (drive, other) = self.active();
         drive.insert_set(machine, path, other.as_deref())
+    }
+
+    /// One disk goes into the active drive. Two go into both drives; more are
+    /// only for disks of one program, which come later. If there was no disk, the
+    /// computer starts again, as it only looks for DF1 then.
+    pub fn insert_all(&mut self, machine: &mut Machine, mut paths: Vec<PathBuf>) -> Result<(), String> {
+        sort_set(&mut paths);
+        let [first, second, ..] = &paths[..] else {
+            return paths.first().map_or(Ok(()), |path| self.insert_set(machine, path));
+        };
+        let was_empty = self.files[0].path().is_none();
+        self.connect_second(machine);
+        // Either of them may be in the other drive now.
+        for drive in &mut self.files {
+            drive.eject(machine)?;
+        }
+        for (number, path) in [first, second].into_iter().enumerate() {
+            self.active = number;
+            self.insert_set(machine, path)?;
+        }
+        self.active = 0;
+        if was_empty {
+            machine.reset();
+        }
+        Ok(())
     }
 
     pub fn next_disk(&mut self, machine: &mut Machine) -> Result<(), String> {
@@ -277,6 +302,25 @@ mod tests {
         // The save disk belongs to the program in DF0.
         setup.drives.insert_save_disk(&mut setup.machine).unwrap();
         assert_eq!(setup.disks(), ["Game C.adf", "Game save disk.adf"]);
+    }
+
+    #[test]
+    fn two_disks_at_once_go_into_both_drives() {
+        let mut setup = Setup::new("pair", &["Game A.adf", "Game B.adf", "Game C.adf", "Other.adf"]);
+        let mut insert = |names: &[&str]| {
+            let paths = names.iter().map(|name| setup.folder.join(name)).collect();
+            setup.drives.insert_all(&mut setup.machine, paths).unwrap();
+            let both = [0, 1].map(|number| setup.machine.hardware.disk(number).is_some());
+            assert_eq!(both, [true, true], "at once, not after a disk change");
+            setup.disks()
+        };
+        assert_eq!(insert(&["Game B.adf", "Game A.adf"]), ["Game A.adf", "Game B.adf"]);
+        assert_eq!(
+            insert(&["Game C.adf", "Game B.adf", "Game A.adf"]),
+            ["Game A.adf", "Game B.adf"]
+        );
+        assert_eq!(insert(&["Other.adf", "Game A.adf"]), ["Other.adf", "Game A.adf"]);
+        assert_eq!(setup.drives.status(), "DF0: Other.adf");
     }
 
     #[test]
