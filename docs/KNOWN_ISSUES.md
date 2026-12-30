@@ -29,7 +29,7 @@ the manual does not describe. Its reference pictures come from the vAmiga
 emulator, whose author checks them against real Amigas, so they share any
 mistakes vAmiga has.
 
-- Floppy: only DF0, only ADF images and DMS files without a password. The motor reaches its speed at once, and
+- Floppy: at most two drives, only ADF images and DMS files without a password. The motor reaches its speed at once, and
   there are no weak bits or odd track lengths, so copy protection does not work.
 - DMS files: 26 real ones were unpacked with the right check sums, but none of
   them used the packing modes quick, deep or heavy 1. Those are only tested with

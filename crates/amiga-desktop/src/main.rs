@@ -1,6 +1,7 @@
 //! Desktop front end: `amiga-desktop --rom kick13.rom disk.adf`.
 
 mod disk_file;
+mod drives;
 mod emulator;
 mod keys;
 mod picture;
@@ -11,12 +12,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use amiga_core::Machine;
-use disk_file::DiskFile;
+use drives::Drives;
 use emulator::Emulator;
 use picture::Picture;
 
 const USAGE: &str = "\
-usage: amiga-desktop [options] [disk.adf]
+usage: amiga-desktop [options] [disk.adf [disk for the second drive]]
 
 Changes to a disk are saved next to it, as disk.changed.adf, and used the next
 time. The original file is never written to. States are saved as disk.state.
@@ -24,6 +25,7 @@ time. The original file is never written to. States are saved as disk.state.
   --rom FILE          Kickstart ROM (default: roms/kick13.rom, here or
                       next to this program)
   --write-protect     do not let the Amiga write to the disk
+  --second-drive      connect the drive DF1, also without a disk
   --mouse-speed N     higher is faster (default: 0.8)
   --no-sound          stay silent
   --screenshot FILE   do not open a window; save the picture as PNG instead
@@ -36,6 +38,7 @@ In the window:
   arrows, right Ctrl  joystick and its button, besides being Amiga keys
   click               give the mouse to the Amiga
   F11                 eject the disk
+  F12+2, F12+1        change disks in the second drive DF1, or in DF0 again
   F12                 get the mouse back
   F12+S, F12+L        save the state of the game, or go back to it
   F12+D               insert a save disk, which is made the first time
@@ -43,7 +46,8 @@ In the window:
 
 struct Options {
     rom: Option<PathBuf>,
-    disk: Option<PathBuf>,
+    disks: Vec<PathBuf>,
+    second_drive: bool,
     write_protect: bool,
     mouse_speed: f64,
     sound: bool,
@@ -55,7 +59,8 @@ struct Options {
 fn parse_options() -> Result<Option<Options>, String> {
     let mut options = Options {
         rom: None,
-        disk: None,
+        disks: Vec::new(),
+        second_drive: false,
         write_protect: false,
         mouse_speed: 0.8,
         sound: true,
@@ -68,6 +73,7 @@ fn parse_options() -> Result<Option<Options>, String> {
         match arg.as_str() {
             "--rom" => options.rom = Some(value()?.into()),
             "--write-protect" => options.write_protect = true,
+            "--second-drive" => options.second_drive = true,
             "--mouse-speed" => {
                 let text = value()?;
                 let speed = text.parse().ok().filter(|speed| (0.05..=20.0).contains(speed));
@@ -81,8 +87,8 @@ fn parse_options() -> Result<Option<Options>, String> {
             }
             "--help" | "-h" => return Ok(None),
             _ if arg.starts_with('-') => return Err(format!("unknown option {arg}\n\n{USAGE}")),
-            _ if options.disk.is_some() => return Err("there is only one disk drive".into()),
-            _ => options.disk = Some(arg.into()),
+            _ if options.disks.len() == 2 => return Err("there are only two disk drives".into()),
+            _ => options.disks.push(arg.into()),
         }
     }
     Ok(Some(options))
@@ -128,12 +134,17 @@ fn run() -> Result<(), String> {
     let rom =
         std::fs::read(&path).map_err(|error| format!("cannot read the Kickstart ROM {}: {error}", path.display()))?;
     let mut machine = Machine::new(&rom).map_err(|error| format!("{}: {error}", path.display()))?;
-    let mut drive = DiskFile::new(options.write_protect);
-    if let Some(path) = &options.disk {
-        drive.insert_set(&mut machine, path)?;
+    let mut drives = Drives::new(options.write_protect);
+    if options.second_drive || options.disks.len() == 2 {
+        drives.connect_second(&mut machine);
     }
+    for (number, path) in options.disks.iter().enumerate() {
+        drives.select(&mut machine, number)?;
+        drives.insert_set(&mut machine, path)?;
+    }
+    drives.select(&mut machine, 0)?;
     let Some(path) = options.screenshot else {
-        let emulator = Emulator::start(machine, drive, options.sound);
+        let emulator = Emulator::start(machine, drives, options.sound);
         return window::run(emulator, options.mouse_speed).map_err(|error| error.to_string());
     };
 

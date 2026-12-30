@@ -646,7 +646,7 @@ fn disk_dma_starts_after_the_sync_word() {
     let mut machine = machine(&[FOREVER]);
     machine
         .hardware
-        .insert_disk(Some(Disk::from_adf(&vec![0; ADF_SIZE]).unwrap()));
+        .insert_disk(0, Some(Disk::from_adf(&vec![0; ADF_SIZE]).unwrap()));
     start_drive(&mut machine);
     set(&mut machine, &[(DMACON, 0x8210), (0x09e, 0x9500), (0x07e, 0x4489)]);
     write_long(&mut machine, CUSTOM + 0x020, 0x5000);
@@ -675,7 +675,7 @@ fn index_pulse_interrupts_five_times_per_second() {
     let setup = |machine: &mut Machine| {
         machine
             .hardware
-            .insert_disk(Some(Disk::from_adf(&vec![0; ADF_SIZE]).unwrap()));
+            .insert_disk(0, Some(Disk::from_adf(&vec![0; ADF_SIZE]).unwrap()));
         start_drive(machine);
         write_byte(machine, 0xbf_dd00, 0x90);
         set(machine, &[(0x09a, 0xe000)]);
@@ -1074,20 +1074,20 @@ fn joystick_in_port_2() {
 fn drive_is_empty_while_disks_are_changed() {
     let disk = |fill: u8| Disk::from_adf(&vec![fill; ADF_SIZE]).unwrap();
     let mut machine = machine(&[FOREVER]);
-    machine.hardware.insert_disk(Some(disk(1)));
-    machine.hardware.change_disk(disk(2));
+    machine.hardware.insert_disk(0, Some(disk(1)));
+    machine.hardware.change_disk(0, disk(2));
     for _ in 0..149 {
-        assert!(machine.hardware.disk().is_none());
+        assert!(machine.hardware.disk(0).is_none());
         machine.run_frame();
     }
     machine.run_frame();
-    assert_eq!(machine.hardware.disk().unwrap().adf()[0], 2);
-    machine.hardware.change_disk(disk(3));
-    machine.hardware.insert_disk(None);
+    assert_eq!(machine.hardware.disk(0).unwrap().adf()[0], 2);
+    machine.hardware.change_disk(0, disk(3));
+    machine.hardware.insert_disk(0, None);
     for _ in 0..200 {
         machine.run_frame();
     }
-    assert!(machine.hardware.disk().is_none(), "ejecting also cancels the change");
+    assert!(machine.hardware.disk(0).is_none(), "ejecting also cancels the change");
 }
 
 /// Shows six planes on every line, each with one 16-bit pattern all over.
@@ -1463,7 +1463,7 @@ fn a_saved_state_goes_on_in_the_same_way() {
     // Counts in chip RAM, and shows the count as the background colour.
     let program = [0x5279, 0x0000, 0x2000, 0x33f9, 0x0000, 0x2000, 0x00df, 0xf180, 0x60ee];
     let mut original = machine(&program);
-    original.hardware.insert_disk(Some(Disk::formatted("Test")));
+    original.hardware.insert_disk(0, Some(Disk::formatted("Test")));
     original.key(0x20, true);
     for _ in 0..1000 {
         original.step();
@@ -1479,6 +1479,42 @@ fn a_saved_state_goes_on_in_the_same_way() {
     assert!(copy.hardware.frame() == original.hardware.frame());
     assert!(copy.save_state() == original.save_state());
     assert!(copy.save_state() != state);
+}
+
+/// Reads from DF1 while DF0 is not selected, and saves in the middle of it.
+#[test]
+fn second_drive_reads_and_is_saved() {
+    let mut machine = machine(&[FOREVER]);
+    let before = machine.save_state();
+    assert!(machine.hardware.insert_disk(1, Some(Disk::formatted("None"))).is_none());
+    assert!(machine.hardware.disk(1).is_none(), "not connected");
+    machine.hardware.connect_second_drive();
+    machine.hardware.insert_disk(1, Some(Disk::formatted("Second")));
+    // The levels first: outputs that are still low select every drive.
+    write_byte(&mut machine, 0xbf_d100, 0x7f);
+    write_byte(&mut machine, 0xbf_d300, 0xff);
+    write_byte(&mut machine, 0xbf_d100, 0x6f);
+    assert!(machine.hardware.drive_led(1) && !machine.hardware.drive_led(0));
+    set(&mut machine, &[(DMACON, 0x8210), (0x09e, 0x9500), (0x07e, 0x4489)]);
+    write_long(&mut machine, CUSTOM + 0x020, 0x5000);
+    set(&mut machine, &[(0x024, 0x8064), (0x024, 0x8064)]);
+
+    let state = machine.save_state();
+    assert_eq!(machine.load_state(&state[8..]), Err(StateError::NotAState));
+    assert_eq!(machine.load_state(&state[state.len() - 16..]), Err(StateError::Damaged));
+    let mut damaged = state.clone();
+    damaged[state.len() - 100] ^= 1;
+    assert_eq!(machine.load_state(&damaged), Err(StateError::Damaged));
+    machine.load_state(&before).unwrap();
+    assert!(!machine.hardware.has_second_drive() && machine.save_state() == before);
+    machine.load_state(&state).unwrap();
+    assert!(machine.save_state() == state);
+
+    for _ in 0..3 {
+        machine.run_frame();
+    }
+    assert_eq!(machine.hardware.peek(0x5000), 0x4489);
+    assert_eq!(machine.hardware.peek(0x5002) & 0x5555, 0x5500);
 }
 
 #[test]

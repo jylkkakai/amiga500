@@ -207,6 +207,8 @@ impl App {
                 KeyCode::KeyS => self.emulator.send(Command::SaveState),
                 KeyCode::KeyL => self.emulator.send(Command::LoadState),
                 KeyCode::KeyD => self.emulator.send(Command::SaveDisk),
+                KeyCode::Digit1 => self.emulator.send(Command::SelectDrive(0)),
+                KeyCode::Digit2 => self.emulator.send(Command::SelectDrive(1)),
                 _ => {}
             }
             return;

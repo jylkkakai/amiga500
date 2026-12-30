@@ -165,11 +165,11 @@ fn boot(rom: &[u8]) -> Machine {
     let mut machine = Machine::new(rom).unwrap();
     machine
         .hardware
-        .insert_disk(Some(Disk::from_adf(&[0; 901_120]).unwrap()));
+        .insert_disk(0, Some(Disk::from_adf(&[0; 901_120]).unwrap()));
     for _ in 0..BOOT_FRAMES {
         machine.run_frame();
     }
-    assert!(!machine.hardware.drive_led(), "too late to change the disk");
+    assert!(!machine.hardware.drive_led(0), "too late to change the disk");
     machine
 }
 
@@ -177,7 +177,7 @@ fn run(booted: &Machine, test: &Test) -> Vec<u16> {
     let mut machine = booted.clone();
     let adf = std::fs::read(&test.disk).unwrap();
     // Not a disk change, but as if this disk had been there from the start.
-    *machine.hardware.disk_mut().unwrap() = Disk::from_adf(&adf).unwrap();
+    *machine.hardware.disk_mut(0).unwrap() = Disk::from_adf(&adf).unwrap();
     machine.hardware.set_mouse_buttons(false, test.right_button);
     for _ in BOOT_FRAMES..test.frames {
         machine.run_frame();

@@ -55,6 +55,12 @@ The game needs a disk in its own format:
 3. When the game asks for disk 2, press End twice: the first press is disk 1.
 4. Choose Save again, insert the save disk again, and type a name.
 
+## Second drive
+
+Pinball Dreams, Pinball Fantasies, Mega lo Mania and Civilization find their next
+disk in DF1 without a disk change. For Civilization that is disk D. Eon only looks
+in DF0. The others have not been tried.
+
 ## Alien Breed II: grey lines
 
 With one player, thin grey lines sometimes run from the middle of the picture to

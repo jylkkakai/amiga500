@@ -14,7 +14,7 @@ fn boot(disk: Option<Vec<u8>>, frames: u32) -> Option<Machine> {
     let mut machine = Machine::new(&rom).unwrap();
     machine
         .hardware
-        .insert_disk(disk.map(|adf| Disk::from_adf(&adf).unwrap()));
+        .insert_disk(0, disk.map(|adf| Disk::from_adf(&adf).unwrap()));
     for _ in 0..frames {
         machine.run_frame();
     }
@@ -140,11 +140,11 @@ fn trackdisk_reads_and_writes() {
     }
     adf.copy_within(FROM..FROM + 1024, TO);
     assert!(
-        machine.hardware.disk().unwrap().adf() == adf,
+        machine.hardware.disk(0).unwrap().adf() == adf,
         "only the copied sectors may change"
     );
-    assert!(machine.hardware.disk_mut().unwrap().take_changed());
-    assert!(!machine.hardware.drive_led());
+    assert!(machine.hardware.disk_mut(0).unwrap().take_changed());
+    assert!(!machine.hardware.drive_led(0));
 }
 
 /// An empty disk with the original AmigaDOS file system, from its published
@@ -242,6 +242,30 @@ fn double_click(machine: &mut Machine) {
         machine.hardware.set_mouse_buttons(false, false);
         run_frames(machine, 5);
     }
+}
+
+/// The type of DF1 that `disk.resource` found: 0 for an ordinary drive.
+fn type_of_df1(machine: &Machine) -> u32 {
+    let word = |addr| u32::from(machine.hardware.peek(addr));
+    let long = |addr| word(addr) << 16 | word(addr + 2);
+    // The list of resources in ExecBase.
+    let mut resource = long(long(4) + 336);
+    // "disk", at an even address or not.
+    while ![0x6469_736b, 0x0064_6973].contains(&long(long(resource + 10) & !1)) {
+        resource = long(resource);
+        assert_ne!(resource, 0, "there is no disk.resource");
+    }
+    long(resource + 48 + 4)
+}
+
+#[test]
+fn finds_the_second_drive_after_a_reset() {
+    let Some(mut machine) = boot(None, 300) else { return };
+    assert_eq!(type_of_df1(&machine), 0xffff_ffff, "no drive");
+    machine.hardware.connect_second_drive();
+    machine.reset();
+    run_frames(&mut machine, 300);
+    assert_eq!(type_of_df1(&machine), 0);
 }
 
 /// Needs the original disk, version 34.20, as

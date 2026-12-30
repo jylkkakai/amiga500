@@ -16,11 +16,14 @@ Keys
   click               give the mouse to the Amiga
   F12                 get the mouse back
   End                 next disk, if there are Game A.adf, Game B.adf and so on
+  F12+2, F12+1        change disks in the second drive DF1, or in DF0 again
   F11                 eject the disk
   arrows, right Ctrl  joystick and its button
   Windows and Menu    left and right Amiga key (or Page Up and Page Down)
   F12+S, F12+L        save the state of the game, or go back to it
   F12+D               insert a save disk, which is made the first time
+
+To start with two drives, select two disk files and drop them on amiga500.exe.
 
 Changes to a disk are saved next to it, as Game.changed.adf. The original file is
 never written to.

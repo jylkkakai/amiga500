@@ -41,15 +41,19 @@ pub(crate) trait Saved: Sized {
 }
 
 /// Implements [`Saved`] for a struct with all its fields, or for an enum
-/// without data with all its variants.
+/// without data with all its variants. Fields after `without` are saved in
+/// another way, and get their default when the rest is loaded.
 macro_rules! saved {
-    (struct $name:ident { $($field:ident),* $(,)? }) => {
+    (struct $name:ident { $($field:ident),* $(,)? } $(without { $($other:ident),* })?) => {
         impl crate::saved::Saved for $name {
             fn save(&self, out: &mut Vec<u8>) {
                 $(crate::saved::Saved::save(&self.$field, out);)*
             }
             fn load(input: &mut &[u8]) -> Option<Self> {
-                Some($name { $($field: crate::saved::Saved::load(input)?),* })
+                Some($name {
+                    $($field: crate::saved::Saved::load(input)?,)*
+                    $($($other: Default::default(),)*)?
+                })
             }
             fn layout(out: &mut String) {
                 // Gives the type of a field to the compiler.

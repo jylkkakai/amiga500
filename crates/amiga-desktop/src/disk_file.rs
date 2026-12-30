@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 
 use amiga_core::{Disk, Machine};
 
-/// The disk in the drive and where it came from.
+/// The disk in a drive and where it came from.
 pub struct DiskFile {
+    /// 0 for DF0, 1 for DF1.
+    number: usize,
     path: Option<PathBuf>,
     /// All disks of the program, for swapping.
     set: Vec<PathBuf>,
@@ -45,11 +47,21 @@ fn save_disk_path(set: &[PathBuf]) -> Option<PathBuf> {
 
 /// Never leaves half a file: the old one is replaced only when the new one is
 /// complete.
-fn write_file(target: &Path, content: &[u8]) -> Result<(), String> {
+pub fn write_file(target: &Path, content: &[u8]) -> Result<(), String> {
     let partial = target.with_extension("part");
     std::fs::write(&partial, content)
         .and_then(|()| std::fs::rename(&partial, target))
         .map_err(|error| format!("cannot save {}: {error}", target.display()))
+}
+
+pub fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// Whether two paths lead to the same disk, changed or not.
+fn same_disk(a: &Path, b: &Path) -> bool {
+    let whole = |path: &Path| changed_path(&std::path::absolute(path).unwrap_or(path.to_path_buf()));
+    whole(a) == whole(b)
 }
 
 /// Reads a disk, in its changed form if there is one.
@@ -93,8 +105,9 @@ fn disk_set(path: &Path, exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
 }
 
 impl DiskFile {
-    pub fn new(write_protect: bool) -> DiskFile {
+    pub fn new(number: usize, write_protect: bool) -> DiskFile {
         DiskFile {
+            number,
             path: None,
             set: Vec::new(),
             save_disk: None,
@@ -104,32 +117,49 @@ impl DiskFile {
 
     /// The name of the disk, and its place in the set.
     pub fn status(&self) -> String {
-        let Some(name) = self.path.as_ref().and_then(|path| path.file_name()) else {
+        let Some(path) = &self.path else {
             return "no disk".into();
         };
-        let name = name.to_string_lossy();
+        let name = file_name(path);
         match self.set.iter().position(|disk| Some(disk) == self.path.as_ref()) {
             Some(index) if self.set.len() > 1 => format!("{name} ({} of {})", index + 1, self.set.len()),
-            _ => name.into_owned(),
+            _ => name,
         }
     }
 
-    fn insert(&mut self, machine: &mut Machine, path: &Path) -> Result<(), String> {
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn first_of_set(&self) -> Option<&Path> {
+        self.set.first().map(PathBuf::as_path)
+    }
+
+    pub fn save_disk(&self) -> Option<PathBuf> {
+        self.save_disk.clone()
+    }
+
+    /// `other` is the disk in the other drive. Two copies of one disk would
+    /// overwrite each other's changes.
+    fn insert(&mut self, machine: &mut Machine, path: &Path, other: Option<&Path>) -> Result<(), String> {
+        if other.is_some_and(|other| same_disk(path, other)) {
+            return Err("that disk is in the other drive".into());
+        }
         let mut disk = read_disk(path)?;
         disk.set_write_protected(self.write_protect);
         self.save(machine)?;
         if self.path.is_some() {
-            machine.hardware.change_disk(disk);
+            machine.hardware.change_disk(self.number, disk);
         } else {
-            machine.hardware.insert_disk(Some(disk));
+            machine.hardware.insert_disk(self.number, Some(disk));
         }
         self.path = Some(path.to_path_buf());
         Ok(())
     }
 
     /// Inserts a disk and finds the others that belong to it.
-    pub fn insert_set(&mut self, machine: &mut Machine, path: &Path) -> Result<(), String> {
-        self.insert(machine, path)?;
+    pub fn insert_set(&mut self, machine: &mut Machine, path: &Path, other: Option<&Path>) -> Result<(), String> {
+        self.insert(machine, path, other)?;
         if !self.set.iter().any(|disk| disk == path) {
             self.set = disk_set(path, Path::exists);
             self.save_disk = save_disk_path(&self.set).filter(|_| !is_save_disk(path));
@@ -138,20 +168,34 @@ impl DiskFile {
         Ok(())
     }
 
-    /// Changes to the next disk of the set, and from the last to the first.
-    pub fn next_disk(&mut self, machine: &mut Machine) -> Result<(), String> {
+    /// The disk of the set after the one in the drive, and the first after the
+    /// last. The one in the other drive is left out.
+    pub fn following_disk(&self, other: Option<&Path>) -> Option<PathBuf> {
         let current = self.set.iter().position(|disk| Some(disk) == self.path.as_ref());
-        let next = current.map_or(0, |index| (index + 1) % self.set.len());
-        match self.set.get(next).cloned() {
-            Some(path) if current != Some(next) => self.insert(machine, &path),
-            Some(_) => Err("there is no other disk; drop a file on the window".into()),
-            None => Err("no disk to insert; drop a file on the window".into()),
+        let start = current.map_or(0, |index| index + 1);
+        let mut following = self.set.iter().cycle().skip(start).take(self.set.len());
+        following
+            .find(|disk| Some(*disk) != self.path.as_ref() && !other.is_some_and(|other| same_disk(disk, other)))
+            .cloned()
+    }
+
+    pub fn next_disk(&mut self, machine: &mut Machine, other: Option<&Path>) -> Result<(), String> {
+        match self.following_disk(other) {
+            Some(path) => self.insert(machine, &path, other),
+            None => Err("there is no other disk; drop a file on the window".into()),
         }
     }
 
     /// Inserts the save disk of the program. The first time, this makes one.
-    pub fn insert_save_disk(&mut self, machine: &mut Machine) -> Result<(), String> {
-        let path = self.save_disk.clone().ok_or("insert the disk of a program first")?;
+    /// Without a program in this drive, it is the save disk of `program`.
+    pub fn insert_save_disk(
+        &mut self,
+        machine: &mut Machine,
+        program: Option<PathBuf>,
+        other: Option<&Path>,
+    ) -> Result<(), String> {
+        let path = self.save_disk.clone().or(program);
+        let path = path.ok_or("insert the disk of a program first")?;
         if self.path.as_ref() == Some(&path) {
             return Err("the save disk is already in the drive".into());
         }
@@ -161,45 +205,26 @@ impl DiskFile {
         if !self.set.contains(&path) {
             self.set.push(path.clone());
         }
-        self.insert(machine, &path)
+        self.insert(machine, &path, other)
     }
 
-    /// `Game A.state` holds the state, whichever disk is in the drive.
-    fn state_path(&self) -> Result<PathBuf, String> {
-        let first = self.set.first().ok_or("insert the disk of a program first")?;
-        Ok(first.with_extension("state"))
-    }
-
-    /// Writes the name of the disk, the end of the line, and the machine.
-    pub fn save_state(&mut self, machine: &mut Machine) -> Result<(), String> {
-        let target = self.state_path()?;
-        self.save(machine)?;
-        let name = self.path.as_ref().and_then(|path| path.file_name());
-        let mut content = name.unwrap_or_default().to_string_lossy().into_owned().into_bytes();
-        content.push(b'\n');
-        content.extend(machine.save_state());
-        write_file(&target, &content)
-    }
-
-    /// Goes back to the saved state, but not on the disk: what programs have
-    /// saved there since then stays.
-    pub fn load_state(&mut self, machine: &mut Machine) -> Result<(), String> {
-        let source = self.state_path()?;
-        if !source.exists() {
-            return Err("there is no saved state yet".into());
-        }
-        let describe = |error: &dyn std::fmt::Display| format!("{}: {error}", source.display());
-        let content = std::fs::read(&source).map_err(|error| describe(&error))?;
-        let end = content.iter().position(|&byte| byte == b'\n');
-        let (name, state) = content.split_at(end.ok_or_else(|| describe(&"this is not a saved state"))?);
-        self.save(machine)?;
-        machine.load_state(&state[1..]).map_err(|error| describe(&error))?;
+    /// After a state was loaded: the disk called `name` is in the drive. Its file
+    /// is next to the state, or where the last disk came from.
+    pub fn reload(&mut self, machine: &mut Machine, name: &str, state: &Path) -> Result<(), String> {
+        let folders = [Some(state), self.path.as_deref()];
         // Only a name, never a way into another folder.
-        self.path = Path::new(&*String::from_utf8_lossy(name))
-            .file_name()
-            .map(|name| source.with_file_name(name));
-        let (Some(path), Some(disk)) = (&self.path, machine.hardware.disk_mut()) else {
+        let name = Path::new(name).file_name();
+        let paths = folders.map(|near| Some(near?.with_file_name(name?)));
+        self.path = paths.into_iter().flatten().find(|path| path.exists());
+        let Some(disk) = machine.hardware.disk_mut(self.number) else {
             return Ok(());
+        };
+        let Some(path) = &self.path else {
+            disk.set_write_protected(true);
+            return Err(format!(
+                "the state is loaded, but the file of the disk in DF{} is gone, so nothing can be saved on it",
+                self.number
+            ));
         };
         let now = read_disk(path)?;
         if now.image() != disk.image() {
@@ -211,14 +236,14 @@ impl DiskFile {
 
     pub fn eject(&mut self, machine: &mut Machine) -> Result<(), String> {
         self.save(machine)?;
-        machine.hardware.insert_disk(None);
+        machine.hardware.insert_disk(self.number, None);
         self.path = None;
         Ok(())
     }
 
     /// Saves the disk if the Amiga has changed it.
     pub fn save(&mut self, machine: &mut Machine) -> Result<(), String> {
-        let (Some(path), Some(disk)) = (&self.path, machine.hardware.disk_mut()) else {
+        let (Some(path), Some(disk)) = (&self.path, machine.hardware.disk_mut(self.number)) else {
             return Ok(());
         };
         if !disk.take_changed() {
@@ -275,51 +300,5 @@ mod tests {
         );
         assert_eq!(name(&["Elite 2.adf"]), Some("Elite 2 save disk.adf".into()));
         assert_eq!(name(&[]), None);
-    }
-
-    /// The whole way through files, with a ROM that does nothing.
-    #[test]
-    fn states_and_save_disks_come_back() {
-        let folder = std::env::temp_dir().join(format!("amiga500-test-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let [a, b, save_disk, state] =
-            ["Game A.adf", "Game B.adf", "Game save disk.adf", "Game A.state"].map(|name| folder.join(name));
-        std::fs::write(&a, Disk::formatted("A").adf()).unwrap();
-        std::fs::write(&b, Disk::formatted("B").adf()).unwrap();
-        // Both vectors, then a jump to itself.
-        let mut rom = vec![0; 256 * 1024];
-        rom[..10].copy_from_slice(&[0, 0, 0x10, 0, 0, 0xf8, 0, 8, 0x60, 0xfe]);
-        let mut machine = Machine::new(&rom).unwrap();
-        let mut drive = DiskFile::new(false);
-        assert!(drive.save_state(&mut machine).is_err());
-        assert!(drive.insert_save_disk(&mut machine).is_err());
-
-        drive.insert_set(&mut machine, &a).unwrap();
-        assert!(drive.load_state(&mut machine).is_err(), "nothing saved yet");
-        machine.run_frame();
-        drive.save_state(&mut machine).unwrap();
-        assert!(state.exists());
-        let saved = machine.save_state();
-
-        drive.insert_save_disk(&mut machine).unwrap();
-        assert_eq!(drive.set, [a.clone(), b.clone(), save_disk.clone()]);
-        assert_eq!(drive.path.as_ref(), Some(&save_disk));
-        assert!(drive.insert_save_disk(&mut machine).is_err());
-        machine.run_frame();
-
-        drive.load_state(&mut machine).unwrap();
-        assert_eq!(drive.path.as_ref(), Some(&a));
-        assert!(machine.save_state() == saved);
-
-        // The game has saved something on the disk since then.
-        std::fs::write(changed_path(&a), Disk::formatted("Newer").adf()).unwrap();
-        drive.load_state(&mut machine).unwrap();
-        assert!(machine.hardware.disk().unwrap().adf() == Disk::formatted("Newer").adf());
-
-        // The next start finds the save disk.
-        let mut drive = DiskFile::new(false);
-        drive.insert_set(&mut machine, &b).unwrap();
-        assert_eq!(drive.set, [a, b, save_disk]);
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

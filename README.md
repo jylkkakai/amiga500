@@ -63,6 +63,19 @@ The arrow keys and the right Ctrl key are also the joystick. If a program has
 several disks named `Game A.adf`, `Game B.adf` and so on, start with the first and
 press End for the next one. It goes in after three seconds.
 
+Hold F12 and press 2 to connect a second disk drive, DF1. The next disk of the
+program goes into it at once, and from then on dropping a file, End, F11 and F12
+with D change the disk in DF1; F12 with 1 goes back to DF0. To have both drives from
+the start, give two disks:
+
+```sh
+cargo run --release -- "Game A.adf" "Game B.adf"
+```
+
+Workbench and many games only look for a second drive when they start, so that is
+the safer way. `--second-drive` connects it without a disk. The drive takes about
+24 KB of memory, which a few programs may miss. Not every program uses it.
+
 Two ways to save a game, besides its own:
 
 - Hold F12 and press S to save the state of the whole computer, as `Game A.state`

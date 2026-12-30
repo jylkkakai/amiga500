@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use amiga_core::{Joystick, Machine};
 
-use crate::disk_file::DiskFile;
+use crate::drives::Drives;
 use crate::picture::{Picture, FRAMES_PER_SECOND};
 use crate::sound::Sound;
 
@@ -28,6 +28,8 @@ pub enum Command {
     NextDisk,
     SaveDisk,
     Eject,
+    /// The drive in which disks are changed from now on.
+    SelectDrive(usize),
     SaveState,
     LoadState,
 }
@@ -48,18 +50,18 @@ pub struct Emulator {
 }
 
 impl Emulator {
-    pub fn start(machine: Machine, drive: DiskFile, sound: bool) -> Emulator {
+    pub fn start(machine: Machine, drives: Drives, sound: bool) -> Emulator {
         let screen = Arc::new(Mutex::new(Screen {
             picture: Picture::new(),
             frames: 0,
-            status: drive.status(),
+            status: drives.status(),
         }));
         let (commands, received) = mpsc::channel();
         let shared = screen.clone();
         let thread = thread::spawn(move || {
             let worker = Worker {
                 machine,
-                drive,
+                drives,
                 // A sound stream has to stay on the thread that opened it.
                 sound: if sound { open_sound() } else { None },
                 screen: shared,
@@ -114,7 +116,7 @@ fn use_precise_timer() {}
 
 struct Worker {
     machine: Machine,
-    drive: DiskFile,
+    drives: Drives,
     sound: Option<Sound>,
     screen: Arc<Mutex<Screen>>,
     /// When the title shows the disk again.
@@ -140,7 +142,7 @@ impl Worker {
         if let Some(gaps) = self.sound.map(|sound| sound.gaps()).filter(|&gaps| gaps > 0) {
             eprintln!("the sound ran out {gaps} times");
         }
-        self.drive.save(&mut self.machine)
+        self.drives.save(&mut self.machine)
     }
 
     fn run_frame(&mut self) {
@@ -148,10 +150,8 @@ impl Worker {
         if let Some(sound) = &mut self.sound {
             sound.play(self.machine.hardware.sound());
         }
-        if !self.machine.hardware.drive_led() {
-            if let Err(message) = self.drive.save(&mut self.machine) {
-                self.report(Err(message));
-            }
+        if let Err(message) = self.drives.save_at_rest(&mut self.machine) {
+            self.report(Err(message));
         }
         if self.notice_end.is_some_and(|end| Instant::now() >= end) {
             self.report(Ok(()));
@@ -169,32 +169,37 @@ impl Worker {
             Command::MouseButtons([left, right]) => hardware.set_mouse_buttons(left, right),
             Command::Joystick(joystick) => hardware.set_joystick(joystick),
             Command::Insert(path) => {
-                let result = self.drive.insert_set(&mut self.machine, &path);
+                let result = self.drives.insert_set(&mut self.machine, &path);
                 self.report(result);
             }
             Command::NextDisk => {
-                let result = self.drive.next_disk(&mut self.machine);
+                let result = self.drives.next_disk(&mut self.machine);
                 self.report(result);
             }
             Command::SaveDisk => {
-                let result = self.drive.insert_save_disk(&mut self.machine);
+                let result = self.drives.insert_save_disk(&mut self.machine);
                 self.report(result);
             }
             Command::Eject => {
-                let result = self.drive.eject(&mut self.machine);
+                let result = self.drives.eject(&mut self.machine);
                 self.report(result);
             }
-            Command::SaveState => match self.drive.save_state(&mut self.machine) {
+            Command::SelectDrive(number) => {
+                let result = self.drives.select(&mut self.machine, number);
+                self.report(result);
+            }
+            Command::SaveState => match self.drives.save_state(&mut self.machine) {
                 Ok(()) => self.notice("state saved"),
                 error => self.report(error),
             },
-            Command::LoadState => match self.drive.load_state(&mut self.machine) {
-                Ok(()) => {
-                    self.release_input();
-                    self.notice("state loaded");
+            Command::LoadState => {
+                let result = self.drives.load_state(&mut self.machine);
+                self.release_input();
+                match result {
+                    Ok(()) => self.notice("state loaded"),
+                    error => self.report(error),
                 }
-                error => self.report(error),
-            },
+            }
         }
     }
 
@@ -217,7 +222,7 @@ impl Worker {
     fn report(&mut self, result: Result<(), String>) {
         self.notice_end = result.is_err().then(|| Instant::now() + NOTICE_TIME);
         self.screen.lock().unwrap().status = match result {
-            Ok(()) => self.drive.status(),
+            Ok(()) => self.drives.status(),
             Err(message) => {
                 eprintln!("error: {message}");
                 message

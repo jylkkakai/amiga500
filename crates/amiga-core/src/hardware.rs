@@ -9,7 +9,7 @@ use crate::copper::Copper;
 use crate::denise::{Denise, FRAME_HEIGHT, FRAME_WIDTH};
 use crate::disk::Disk;
 use crate::disk_dma::{DiskController, BIT_CLOCKS};
-use crate::drive::Drive;
+use crate::drive::{Drive, SecondDrive};
 use crate::input::{Joystick, Keyboard, Mouse};
 use crate::memory::{Memory, RomError};
 use crate::paula::{irq, Paula};
@@ -59,6 +59,7 @@ pub struct Hardware {
     pub(crate) drive: Drive,
     /// The disk that goes in after this many frames.
     next_disk: Option<(Disk, u32)>,
+    pub(crate) second_drive: Option<SecondDrive>,
     /// Colour clocks since power on.
     clock: u64,
     /// A write to a bitplane or sprite pointer in the last colour clock.
@@ -79,7 +80,7 @@ saved!(struct Hardware {
     memory, agnus, copper, blitter, denise, paula, audio, serial, disk, sprites, mouse, joystick,
     keyboard, cia_a, cia_b, drive, next_disk, clock, pointer_write, undrawn, last_h,
     interrupt_levels, frame, sound, frames,
-});
+} without { second_drive });
 
 impl Hardware {
     pub(crate) fn new(rom: &[u8]) -> Result<Hardware, RomError> {
@@ -101,6 +102,7 @@ impl Hardware {
             cia_b: Cia::new(),
             drive: Drive::new(),
             next_disk: None,
+            second_drive: None,
             clock: 0,
             pointer_write: None,
             undrawn: (0, 0),
@@ -145,32 +147,73 @@ impl Hardware {
         self.cia_a.pins(0) & 2 == 0
     }
 
-    /// The light on the disk drive.
-    pub fn drive_led(&self) -> bool {
-        self.drive.motor()
+    /// Connects the external drive DF1. Kickstart only finds it after a reset.
+    pub fn connect_second_drive(&mut self) {
+        let pins = self.cia_b.pins(1);
+        self.second_drive.get_or_insert_with(SecondDrive::new).set_control(pins);
     }
 
-    /// Puts a disk into DF0, or takes it out. Returns the old one.
-    pub fn insert_disk(&mut self, disk: Option<Disk>) -> Option<Disk> {
-        self.next_disk = None;
-        self.drive.insert(disk)
+    pub fn has_second_drive(&self) -> bool {
+        self.second_drive.is_some()
+    }
+
+    /// The drives that are connected.
+    pub(crate) fn drives(&mut self) -> impl Iterator<Item = &mut Drive> {
+        let second = self.second_drive.as_mut().map(|second| &mut second.drive);
+        std::iter::once(&mut self.drive).chain(second)
+    }
+
+    /// DF0 or DF1, and the disk that goes in soon.
+    fn drive_mut(&mut self, number: usize) -> Option<(&mut Drive, &mut Option<(Disk, u32)>)> {
+        match number {
+            0 => Some((&mut self.drive, &mut self.next_disk)),
+            1 => self
+                .second_drive
+                .as_mut()
+                .map(|second| (&mut second.drive, &mut second.next_disk)),
+            _ => None,
+        }
+    }
+
+    fn drive(&self, number: usize) -> Option<&Drive> {
+        match number {
+            0 => Some(&self.drive),
+            1 => self.second_drive.as_ref().map(|second| &second.drive),
+            _ => None,
+        }
+    }
+
+    /// The light on DF0 or DF1.
+    pub fn drive_led(&self, number: usize) -> bool {
+        self.drive(number).is_some_and(Drive::motor)
+    }
+
+    /// Puts a disk into DF0 or DF1, or takes it out. Returns the old one. A drive
+    /// that is not connected takes no disk.
+    pub fn insert_disk(&mut self, number: usize, disk: Option<Disk>) -> Option<Disk> {
+        let (drive, next_disk) = self.drive_mut(number)?;
+        *next_disk = None;
+        drive.insert(disk)
     }
 
     /// Takes out the disk and puts in another one after three seconds, as a
     /// person would.
-    pub fn change_disk(&mut self, disk: Disk) {
-        self.drive.insert(None);
-        self.next_disk = Some((disk, DISK_CHANGE_FRAMES));
+    pub fn change_disk(&mut self, number: usize, disk: Disk) {
+        if let Some((drive, next_disk)) = self.drive_mut(number) {
+            drive.insert(None);
+            *next_disk = Some((disk, DISK_CHANGE_FRAMES));
+        }
     }
 
-    pub fn disk(&self) -> Option<&Disk> {
-        self.drive.disk()
+    pub fn disk(&self, number: usize) -> Option<&Disk> {
+        self.drive(number)?.disk()
     }
 
     /// The disk in the drive, or else the one that goes in soon.
-    pub fn disk_mut(&mut self) -> Option<&mut Disk> {
-        let next = self.next_disk.as_mut().map(|(disk, _)| disk);
-        self.drive.disk_mut().or(next)
+    pub fn disk_mut(&mut self, number: usize) -> Option<&mut Disk> {
+        let (drive, next_disk) = self.drive_mut(number)?;
+        let next = next_disk.as_mut().map(|(disk, _)| disk);
+        drive.disk_mut().or(next)
     }
 
     /// Moves the mouse, in steps of about 1/200 inch.
@@ -224,7 +267,8 @@ impl Hardware {
         let taken = self.fixed_slot();
         let taken = self.copper_slot(taken) || taken;
         let taken = self.blitter_slot(taken, cpu_waiting) || taken;
-        if self.drive.motor() && self.clock.is_multiple_of(BIT_CLOCKS) {
+        let second_motor = || self.second_drive.as_ref().is_some_and(|second| second.drive.motor());
+        if (self.drive.motor() || second_motor()) && self.clock.is_multiple_of(BIT_CLOCKS) {
             self.disk_bit();
         }
         self.audio_clock();
@@ -335,11 +379,14 @@ impl Hardware {
     fn start_frame(&mut self) {
         self.denise.take_frame(&mut self.frame);
         self.audio.take_samples(&mut self.sound);
-        if let Some((disk, frames)) = self.next_disk.take() {
-            if frames > 1 {
-                self.next_disk = Some((disk, frames - 1));
-            } else {
-                self.drive.insert(Some(disk));
+        for number in 0..2 {
+            let Some((drive, next_disk)) = self.drive_mut(number) else {
+                break;
+            };
+            match next_disk.take() {
+                Some((disk, frames)) if frames > 1 => *next_disk = Some((disk, frames - 1)),
+                Some((disk, _)) => _ = drive.insert(Some(disk)),
+                None => {}
             }
         }
         self.frames += 1;
@@ -383,13 +430,22 @@ impl Hardware {
         if addr & 0x1000 == 0 && lanes != Lanes::Upper {
             // Bit 6 is the left mouse button and bit 7 the joystick button.
             let buttons = (!self.joystick.fire as u8) << 7 | (!self.mouse.left as u8) << 6;
-            self.cia_a.input[0] = 0x03 | buttons | self.drive.status();
+            let second = self.second_drive.as_ref().map_or(0xff, SecondDrive::status);
+            // Any drive can pull a line low.
+            self.cia_a.input[0] = 0x03 | buttons | self.drive.status() & second;
             word = word & 0xff00 | self.cia_a.read(reg) as u16;
         }
         if addr & 0x2000 == 0 && lanes != Lanes::Lower {
             word = word & 0xff | (self.cia_b.read(reg) as u16) << 8;
         }
         word
+    }
+
+    fn control_drives(&mut self, pins: u8) {
+        self.drive.set_control(pins);
+        if let Some(second) = &mut self.second_drive {
+            second.set_control(pins);
+        }
     }
 
     fn write_cia(&mut self, addr: u32, data: u16, lanes: Lanes) {
@@ -402,7 +458,7 @@ impl Hardware {
         }
         if addr & 0x2000 == 0 && lanes != Lanes::Lower {
             self.cia_b.write(reg, (data >> 8) as u8);
-            self.drive.set_control(self.cia_b.pins(1));
+            self.control_drives(self.cia_b.pins(1));
         }
     }
 }
@@ -463,7 +519,7 @@ impl Bus for Hardware {
     fn reset_devices(&mut self) {
         self.cia_a.reset();
         self.cia_b.reset();
-        self.drive.set_control(0xff);
+        self.control_drives(0xff);
         self.agnus.dmacon = 0;
         self.paula = Paula::default();
         self.serial = Serial::default();

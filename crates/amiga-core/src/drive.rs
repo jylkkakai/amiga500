@@ -1,4 +1,4 @@
-//! Floppy drive DF0.
+//! Floppy drives.
 
 use crate::disk::{Disk, MFM_BITS};
 use crate::saved::saved;
@@ -6,6 +6,7 @@ use crate::saved::saved;
 // CIA-B port B. All signals are active low.
 const MOTOR: u8 = 0x80;
 const SELECT: u8 = 0x08;
+const SELECT_SECOND: u8 = 0x10;
 const LOWER_HEAD: u8 = 0x04;
 const DIRECTION: u8 = 0x02;
 const STEP: u8 = 0x01;
@@ -57,7 +58,7 @@ impl Drive {
         self.disk.as_mut()
     }
 
-    fn selected(&self) -> bool {
+    pub fn selected(&self) -> bool {
         self.control & SELECT == 0
     }
 
@@ -113,13 +114,14 @@ impl Drive {
         self.cylinder as usize * 2 + (self.control & LOWER_HEAD == 0) as usize
     }
 
-    /// The disk moves on by one bit. Returns true at the index hole.
+    /// The disk moves on by one bit. Returns true at the index hole, if the drive
+    /// is selected.
     pub fn rotate(&mut self) -> bool {
         if !self.motor || self.disk.is_none() {
             return false;
         }
         self.position = (self.position + 1) % MFM_BITS;
-        self.position == 0
+        self.position == 0 && self.selected()
     }
 
     pub fn read_bit(&mut self) -> bool {
@@ -143,6 +145,41 @@ impl Drive {
         if let Some(disk) = &mut self.disk {
             disk.finish_write(track);
         }
+    }
+}
+
+/// The external drive DF1. A saved state has it only if it is connected.
+#[derive(Clone)]
+pub(crate) struct SecondDrive {
+    pub drive: Drive,
+    pub next_disk: Option<(Disk, u32)>,
+}
+
+saved!(struct SecondDrive { drive, next_disk });
+
+impl SecondDrive {
+    pub fn new() -> SecondDrive {
+        SecondDrive {
+            drive: Drive::new(),
+            next_disk: None,
+        }
+    }
+
+    /// The same lines as for DF0, except that it has its own select line.
+    pub fn set_control(&mut self, value: u8) {
+        let selected = value & SELECT_SECOND == 0;
+        self.drive
+            .set_control(if selected { value & !SELECT } else { value | SELECT });
+    }
+
+    /// While the motor is off, external drives tell what they are, one bit each
+    /// time they are selected. An ordinary drive gives only ones, as ready.
+    pub fn status(&self) -> u8 {
+        let status = self.drive.status();
+        if self.drive.selected() && !self.drive.motor() {
+            return status & !NOT_READY;
+        }
+        status
     }
 }
 
@@ -203,6 +240,22 @@ mod tests {
         drive.set_control(0xff);
         drive.set_control(!SELECT);
         assert!(!drive.motor());
+    }
+
+    #[test]
+    fn second_drive_has_its_own_select_line_and_tells_its_type() {
+        let mut second = SecondDrive::new();
+        second.set_control(!SELECT & !MOTOR);
+        assert!(!second.drive.motor());
+        assert_eq!(second.status(), 0x3c);
+        second.set_control(!SELECT_SECOND);
+        assert_eq!(second.status() & NOT_READY, 0, "its type, without a disk");
+        second.set_control(0xff);
+        second.set_control(!SELECT_SECOND & !MOTOR);
+        assert!(second.drive.motor());
+        assert_eq!(second.status() & NOT_READY, NOT_READY, "no disk");
+        second.drive.insert(disk());
+        assert_eq!(second.status() & NOT_READY, 0);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 
 use crate::agnus::dma;
+use crate::drive::Drive;
 use crate::paula::irq;
 use crate::saved::saved;
 use crate::Hardware;
@@ -140,19 +141,20 @@ impl Hardware {
     pub(crate) fn disk_bit(&mut self) {
         if self.disk.mode == Mode::Write {
             if let Some(bit) = self.disk.next_bit() {
-                self.drive.write_bit(bit);
+                self.drives().for_each(|drive| drive.write_bit(bit));
             }
             if self.disk.write_done() {
-                self.drive.finish_write();
+                self.drives().for_each(Drive::finish_write);
                 self.disk_block_done();
             }
         } else {
-            let bit = self.drive.read_bit();
+            // Every drive has to see it, so this must not stop early.
+            let bit = self.drives().fold(false, |bit, drive| drive.read_bit() | bit);
             if self.disk.read_bit(bit, self.paula.adkcon & WORD_SYNC != 0) {
                 self.paula.intreq |= irq::DSKSYN;
             }
         }
-        if self.drive.rotate() {
+        if self.drives().fold(false, |index, drive| drive.rotate() | index) {
             self.cia_b.flag();
         }
     }
