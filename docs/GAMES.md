@@ -2,16 +2,17 @@
 
 How far each game got on an A500 with 512 KB chip and 512 KB slow memory. Most
 were played by a script and checked by still pictures, so sound and feel still
-need a person. No game showed wrong graphics, and only Populous got stuck.
+need a person. Only Alien Breed II showed something
+odd, and only Populous got stuck.
 
 | Game | Got as far as |
 |---|---|
-| Alien Breed II | Title and credits, after a disk change |
+| Alien Breed II | First level, with one and two players; see below |
 | Cannon Fodder | First mission; saving and loading, see below |
 | Cannon Fodder Christmas Special | In the game |
 | Cannon Fodder 2 | Options before the game; not started yet |
 | Championship Manager | First menu |
-| Civilization | Intro and main menu |
+| Civilization | First turn, after three disk changes |
 | Club Football: The Manager | Choice of teams |
 | Defender of the Crown | Map of England |
 | Dragon's Lair | Credits and the request for disk 2 |
@@ -23,10 +24,10 @@ need a person. No game showed wrong graphics, and only Populous got stuck.
 | Gauntlet III | Question about the manual |
 | The Hitchhiker's Guide to the Galaxy | First commands |
 | Lemmings | First level |
-| Mega lo Mania | Player selection |
+| Mega lo Mania | First island |
 | The Secret of Monkey Island | First scene |
 | Pinball Dreams | On the Ignition table |
-| Pinball Fantasies | Choice of a table |
+| Pinball Fantasies | On the Partyland table |
 | Populous | In the tutorial game; see below |
 | Populous II | First battle, then a question about the manual |
 | The Settlers | Question about the manual |
@@ -54,3 +55,13 @@ The game needs a disk in its own format:
    Formatting takes about three minutes, once.
 3. When the game asks for disk 2, press End twice: the first press is disk 1.
 4. Choose Save again, insert the save disk again, and type a name.
+
+## Alien Breed II: grey lines
+
+With one player, thin grey lines sometimes run from the middle of the picture to
+its bottom. The wide picture of this mode starts reading its data at DDFSTRT
+$24, which takes the second of the two DMA slots of sprite 3. The sprite then
+misses the word that ends it. The vAmigaTS test `blocked4` shows the same loss of
+words in a photo of a real A500, so the emulator keeps it. Whether the game shows
+the lines on a real A500 is not known. The narrower picture for two players
+starts at $38 and has no such lines.
