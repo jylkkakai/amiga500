@@ -2,8 +2,7 @@
 
 How far each game got on an A500 with 512 KB chip and 512 KB slow memory. Most
 were played by a script and checked by still pictures, so sound and feel still
-need a person. Only Alien Breed II showed something
-odd, and only Populous got stuck.
+need a person. Only Alien Breed II showed something odd, and only Populous got stuck.
 
 | Game | Got as far as |
 |---|---|
@@ -65,3 +64,13 @@ misses the word that ends it. The vAmigaTS test `blocked4` shows the same loss o
 words in a photo of a real A500, so the emulator keeps it. Whether the game shows
 the lines on a real A500 is not known. The narrower picture for two players
 starts at $38 and has no such lines.
+
+## Demos
+
+| Demo | Result |
+|---|---|
+| Ray of Hope 2 (Majic 12) | Runs to the end; the same scenes as in a video of the demo |
+| Eon, party version (The Black Lotus) | Runs to the end with the disk change; no reference compared |
+
+Eon asks for disk 2 with a small disk picture in the corner. Without a quick
+change its pictures break up, which its readme warns about.
