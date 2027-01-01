@@ -1,10 +1,13 @@
 //! Desktop front end: `amiga-desktop --rom kick13.rom disk.adf`.
 
+mod canvas;
 mod disk_file;
 mod drives;
 mod emulator;
 mod keys;
+mod menu;
 mod picture;
+mod settings;
 mod sound;
 mod window;
 
@@ -14,7 +17,9 @@ use std::process::ExitCode;
 use amiga_core::Machine;
 use drives::Drives;
 use emulator::Emulator;
+use menu::Menu;
 use picture::Picture;
+use settings::{settings_path, Settings, MOUSE_SPEEDS};
 
 const USAGE: &str = "\
 usage: amiga-desktop [options] [disk.adf [disk for the second drive]]
@@ -26,20 +31,21 @@ time. The original file is never written to. States are saved as disk.state.
                       next to this program)
   --write-protect     do not let the Amiga write to the disk
   --second-drive      connect the drive DF1, also without a disk
-  --mouse-speed N     higher is faster (default: 0.8)
+  --mouse-speed N     higher is faster (default: as set in the menu)
   --no-sound          stay silent
   --screenshot FILE   do not open a window; save the picture as PNG instead
   --frames N          how many frames to run before the screenshot (default: 300)
   --help              show this text
 
 In the window:
+  F12                 open the menu, which can do most of this, or close it;
+                      this also gets the mouse back
   drop a disk file    insert that disk (ADF or DMS)
   End                 next disk, if there are Game A.adf, Game B.adf and so on
   arrows, right Ctrl  joystick and its button, besides being Amiga keys
   click               give the mouse to the Amiga
   F11                 eject the disk
   F12+2, F12+1        change disks in the second drive DF1, or in DF0 again
-  F12                 get the mouse back
   F12+S, F12+L        save the state of the game, or go back to it
   F12+D               insert a save disk, which is made the first time
   Windows and Menu    left and right Amiga key (or Page Up and Page Down)";
@@ -49,7 +55,7 @@ struct Options {
     disks: Vec<PathBuf>,
     second_drive: bool,
     write_protect: bool,
-    mouse_speed: f64,
+    mouse_speed: Option<f64>,
     sound: bool,
     screenshot: Option<PathBuf>,
     frames: u32,
@@ -62,7 +68,7 @@ fn parse_options() -> Result<Option<Options>, String> {
         disks: Vec::new(),
         second_drive: false,
         write_protect: false,
-        mouse_speed: 0.8,
+        mouse_speed: None,
         sound: true,
         screenshot: None,
         frames: 300,
@@ -76,8 +82,9 @@ fn parse_options() -> Result<Option<Options>, String> {
             "--second-drive" => options.second_drive = true,
             "--mouse-speed" => {
                 let text = value()?;
-                let speed = text.parse().ok().filter(|speed| (0.05..=20.0).contains(speed));
-                options.mouse_speed = speed.ok_or(format!("the mouse speed must be from 0.05 to 20, not {text}"))?;
+                let speed = text.parse().ok().filter(|speed| MOUSE_SPEEDS.contains(speed));
+                let speed = speed.ok_or(format!("the mouse speed must be from 0.05 to 20, not {text}"))?;
+                options.mouse_speed = Some(speed);
             }
             "--no-sound" => options.sound = false,
             "--screenshot" => options.screenshot = Some(value()?.into()),
@@ -95,14 +102,19 @@ fn parse_options() -> Result<Option<Options>, String> {
 
 const ROM: &str = "roms/kick13.rom";
 
-/// The usual place of the ROM. The folder that a program starts in is another
+/// Looks for a file or folder that belongs to this program. The folder that a program starts in is another
 /// one when a disk is dropped on its icon, so this also looks next to the program
 /// and in the folders around it, which is where it is when built from the source.
+fn find(name: &str) -> Option<PathBuf> {
+    let program = std::env::current_exe().unwrap_or_default();
+    let around = program.ancestors().skip(1).map(|folder| folder.join(name));
+    let mut places = std::iter::once(PathBuf::from(name)).chain(around);
+    places.find(|place| place.exists())
+}
+
 fn find_rom() -> Result<PathBuf, String> {
     let program = std::env::current_exe().unwrap_or_default();
-    let around = program.ancestors().skip(1).map(|folder| folder.join(ROM));
-    let mut places = std::iter::once(PathBuf::from(ROM)).chain(around);
-    places.find(|rom| rom.exists()).ok_or(format!(
+    find(ROM).ok_or(format!(
         "there is no Kickstart ROM.\n\n\
          The emulator needs a Kickstart 1.3 ROM from an Amiga 500, which cannot be\n\
          included. Save yours as {}",
@@ -141,8 +153,12 @@ fn run() -> Result<(), String> {
     }
     drives.insert_all(&mut machine, options.disks)?;
     let Some(path) = options.screenshot else {
-        let emulator = Emulator::start(machine, drives, options.sound);
-        return window::run(emulator, options.mouse_speed).map_err(|error| error.to_string());
+        let file = settings_path();
+        let mut settings = file.as_deref().map_or_else(Settings::default, Settings::load);
+        settings.mouse_speed = options.mouse_speed.unwrap_or(settings.mouse_speed);
+        let menu = Menu::new(find("disks").unwrap_or(".".into()), settings);
+        let emulator = Emulator::start(machine, drives, options.sound, settings.loudness());
+        return window::run(emulator, menu, settings, file).map_err(|error| error.to_string());
     };
 
     let start = std::time::Instant::now();

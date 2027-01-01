@@ -7,6 +7,16 @@ use amiga_core::Machine;
 
 use crate::disk_file::{file_name, sort_set, write_file, DiskFile};
 
+/// What the menu shows about a drive.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DriveInfo {
+    /// The name of the disk, and its place among those of the program.
+    pub status: Option<String>,
+    pub path: Option<PathBuf>,
+    /// The disk that `next_disk` would insert.
+    pub next: Option<String>,
+}
+
 pub struct Drives {
     files: [DiskFile; 2],
     /// The drive that the user changes disks in.
@@ -31,6 +41,46 @@ impl Drives {
         } else {
             status
         }
+    }
+
+    pub fn info(&self, number: usize) -> DriveInfo {
+        let drive = &self.files[number];
+        let path = drive.path().map(Path::to_path_buf);
+        DriveInfo {
+            status: path.is_some().then(|| drive.status()),
+            path,
+            next: drive
+                .following_disk(self.files[1 - number].path())
+                .map(|disk| file_name(&disk)),
+        }
+    }
+
+    pub fn has_second(&self) -> bool {
+        self.second
+    }
+
+    pub fn has_state(&self) -> bool {
+        self.state_path().is_ok_and(|path| path.exists())
+    }
+
+    /// Does something in a given drive, or in the active one for `None`. The menu
+    /// names a drive, and does not change which one is active.
+    pub fn with<T>(
+        &mut self,
+        machine: &mut Machine,
+        number: Option<usize>,
+        action: impl FnOnce(&mut Drives, &mut Machine) -> T,
+    ) -> T {
+        let Some(number) = number else {
+            return action(self, machine);
+        };
+        if number == 1 && !self.second {
+            self.connect_second(machine);
+        }
+        let active = std::mem::replace(&mut self.active, number);
+        let result = action(self, machine);
+        self.active = active;
+        result
     }
 
     /// The active drive, and the disk in the other one, which cannot be in both.
@@ -342,6 +392,26 @@ mod tests {
         assert_eq!(setup.disks(), ["Game A.adf", ""]);
         assert_eq!(setup.drives.status(), "Game A.adf (1 of 2)");
         assert!(!setup.machine.hardware.has_second_drive());
+    }
+
+    #[test]
+    fn the_menu_can_use_both_drives() {
+        let mut setup = Setup::new("menu", &["Game A.adf", "Game B.adf", "Game C.adf"]);
+        setup.insert("Game A.adf").unwrap();
+        assert!(!setup.drives.has_state());
+        setup.drives.save_state(&mut setup.machine).unwrap();
+        assert!(setup.drives.has_state());
+        let path = setup.folder.join("Game B.adf");
+        let Setup { machine, drives, .. } = &mut setup;
+        let insert = |drives: &mut Drives, machine: &mut Machine| drives.insert_set(machine, &path);
+        drives.with(machine, Some(1), insert).unwrap();
+        assert!(drives.with(machine, Some(0), insert).is_err(), "in the other drive");
+        assert!(drives.has_second() && machine.hardware.has_second_drive());
+        assert_eq!(drives.status(), "DF0: Game A.adf (1 of 3)", "still the active one");
+        let info = drives.info(1);
+        assert_eq!(info.status.as_deref(), Some("Game B.adf (2 of 3)"));
+        assert_eq!(info.next.as_deref(), Some("Game C.adf"));
+        assert_eq!(setup.disks(), ["Game A.adf", "Game B.adf"]);
     }
 
     /// A disk from another folder cannot be found again: it stays as it was in

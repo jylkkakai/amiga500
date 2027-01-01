@@ -54,16 +54,21 @@ From the source: put your Kickstart 1.3 ROM at `roms/kick13.rom`, then:
 cargo run --release -- "disks/Workbench 1.3/workbench13.adf"
 ```
 
+Press F12 for the menu: it inserts disks in both drives, saves and loads states,
+restarts the Amiga, sets the mouse speed and the volume, and lists the keys. The Amiga
+waits while the menu is open. It works with the arrow keys and Enter or with the
+mouse. The settings are kept in `%APPDATA%\amiga500\settings.txt` on Windows and in
+`~/.config/amiga500/settings.txt` elsewhere.
+
 You can also drop an ADF or DMS file on the window. Click to give the mouse to the
-Amiga, and press F12 to get it back; `--mouse-speed` changes its speed. Changes to a disk
-are saved next to it as `workbench13.changed.adf`; the original file is never
+Amiga, and press F12 to get it back. Changes to a disk are saved next to it as `workbench13.changed.adf`; the original file is never
 written to.
 
 The arrow keys and the right Ctrl key are also the joystick. If a program has
 several disks named `Game A.adf`, `Game B.adf` and so on, start with the first and
 press End for the next one. It goes in after three seconds.
 
-Hold F12 and press 2 to connect a second disk drive, DF1. The next disk of the
+Without the menu, hold F12 and press 2 to connect a second disk drive, DF1. The next disk of the
 program goes into it at once, and from then on dropping a file, End, F11 and F12
 with D change the disk in DF1; F12 with 1 goes back to DF0. To have both drives from
 the start, drop two disk files at once on the program or on its empty window, or give
@@ -77,7 +82,7 @@ Workbench and many games only look for a second drive when they start, so that i
 the safer way. `--second-drive` connects it without a disk. The drive takes about
 24 KB of memory, which a few programs may miss. Not every program uses it.
 
-Two ways to save a game, besides its own:
+Two ways to save a game, besides its own. Both are also in the menu.
 
 - Hold F12 and press S to save the state of the whole computer, as `Game A.state`
   next to the disk, and F12 with L to go back to it. There is one state per game,

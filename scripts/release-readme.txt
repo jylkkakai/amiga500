@@ -5,16 +5,20 @@ Getting started
   1. Save your Kickstart 1.3 ROM as roms\kick13.rom. It is copyrighted and not
      included. Neither are disks.
   2. Start amiga500.exe.
-  3. Drop a disk file (ADF or DMS) on the window. You can also drop it on
-     amiga500.exe itself.
+  3. Press F12 for the menu and choose a disk file (ADF or DMS) for DF0. The menu
+     starts in the disks folder. You can also drop a disk file on the window, or
+     on amiga500.exe itself.
 
 Windows may warn that the program is from an unknown publisher, because it is
 not signed.
 
+The menu also saves and loads states, restarts the Amiga, and has the mouse speed
+and the volume. The Amiga waits while it is open.
+
 Keys
 
+  F12                 open or close the menu; this also gets the mouse back
   click               give the mouse to the Amiga
-  F12                 get the mouse back
   End                 next disk, if there are Game A.adf, Game B.adf and so on
   F12+2, F12+1        change disks in the second drive DF1, or in DF0 again
   F11                 eject the disk

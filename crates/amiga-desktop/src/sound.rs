@@ -55,6 +55,12 @@ struct Queue {
     gaps: u32,
 }
 
+/// How much to multiply the samples with, for a volume from 0 to 1. Hearing is
+/// not linear: with the square, the steps sound more alike.
+fn gain(volume: f32) -> f32 {
+    volume * volume
+}
+
 impl Queue {
     fn new(target: usize) -> Queue {
         Queue {
@@ -89,6 +95,12 @@ impl Queue {
         1.0 + (error * MAX_CORRECTION).clamp(-MAX_CORRECTION, MAX_CORRECTION)
     }
 
+    /// The emulator stops for a while: that is no gap.
+    fn pause(&mut self) {
+        self.samples.clear();
+        self.playing = false;
+    }
+
     fn push(&mut self, sample: Sample) {
         // After a hiccup, drop sound instead of staying behind the picture.
         if self.samples.len() < self.target * 3 {
@@ -101,11 +113,13 @@ pub struct Sound {
     queue: Arc<Mutex<Queue>>,
     resampler: Resampler,
     rate: f64,
+    gain: f32,
     _stream: cpal::Stream,
 }
 
 impl Sound {
-    pub fn new() -> Result<Sound, String> {
+    /// The volume is from 0 to 1.
+    pub fn new(volume: f32) -> Result<Sound, String> {
         let device = cpal::default_host()
             .default_output_device()
             .ok_or("there is no sound device")?;
@@ -130,6 +144,7 @@ impl Sound {
             queue,
             resampler,
             rate,
+            gain: gain(volume),
             _stream: stream,
         })
     }
@@ -137,7 +152,17 @@ impl Sound {
     pub fn play(&mut self, sound: &[Sample]) {
         let mut queue = self.queue.lock().unwrap();
         let step = AUDIO_RATE / self.rate * queue.correction();
-        self.resampler.convert(sound, step, |sample| queue.push(sample));
+        let gain = self.gain;
+        self.resampler
+            .convert(sound, step, |sample| queue.push(sample.map(|level| level * gain)));
+    }
+
+    pub fn set_volume(&mut self, volume: f32) {
+        self.gain = gain(volume);
+    }
+
+    pub fn pause(&mut self) {
+        self.queue.lock().unwrap().pause();
     }
 
     /// How often the sound has run out since the start.
@@ -191,6 +216,19 @@ mod tests {
         assert!(output
             .iter()
             .all(|[left, right]| (left - 0.5).abs() < 1e-4 && (right + 0.25).abs() < 1e-4));
+    }
+
+    #[test]
+    fn a_pause_is_no_gap() {
+        let mut queue = Queue::new(2);
+        for _ in 0..3 {
+            queue.push([1.0; 2]);
+        }
+        assert_eq!(queue.next(), [1.0; 2]);
+        queue.pause();
+        let fading = [queue.next(), queue.next()];
+        assert!(fading[0][0] < 1.0 && fading[1][0] < fading[0][0]);
+        assert_eq!(queue.gaps, 0);
     }
 
     /// A sound card that is 0.2 percent too fast or slow, for ten minutes.

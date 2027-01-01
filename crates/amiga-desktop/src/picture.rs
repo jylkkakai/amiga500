@@ -17,6 +17,37 @@ pub const WIDTH: usize = 376 * 2;
 /// Two rows for each line, so that pixels are about square.
 pub const HEIGHT: usize = LINES * 2;
 
+/// Where the picture is in a window: as large as fits, without changing its shape.
+pub struct Place {
+    pub left: usize,
+    pub top: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+impl Place {
+    /// For a window of this size.
+    pub fn new(width: usize, height: usize) -> Place {
+        let scale = (width as f64 / WIDTH as f64).min(height as f64 / HEIGHT as f64);
+        let shown_width = ((WIDTH as f64 * scale) as usize).clamp(1, width);
+        let shown_height = ((HEIGHT as f64 * scale) as usize).clamp(1, height);
+        Place {
+            left: (width - shown_width) / 2,
+            top: (height - shown_height) / 2,
+            width: shown_width,
+            height: shown_height,
+        }
+    }
+
+    /// The pixel of the picture at a position in the window.
+    pub fn find(&self, x: f64, y: f64) -> Option<[usize; 2]> {
+        let x = (x - self.left as f64) * WIDTH as f64 / self.width as f64;
+        let y = (y - self.top as f64) * HEIGHT as f64 / self.height as f64;
+        let inside = (0.0..WIDTH as f64).contains(&x) && (0.0..HEIGHT as f64).contains(&y);
+        inside.then_some([x as usize, y as usize])
+    }
+}
+
 /// What is on the screen: one frame with every line shown twice, or the last
 /// two frames together if they are interlaced.
 pub struct Picture {
@@ -70,13 +101,14 @@ impl Picture {
         &self.fields[field][(TOP + y / 2) * FRAME_WIDTH + LEFT..][..WIDTH]
     }
 
-    /// Fills a window of this size, as large as fits without changing the shape
-    /// of the picture, with black around it.
+    /// Fills a window of this size, with black around the picture.
     pub fn draw(&self, buffer: &mut [u32], width: usize, height: usize) {
-        let scale = (width as f64 / WIDTH as f64).min(height as f64 / HEIGHT as f64);
-        let shown_width = ((WIDTH as f64 * scale) as usize).clamp(1, width);
-        let shown_height = ((HEIGHT as f64 * scale) as usize).clamp(1, height);
-        let (left, top) = ((width - shown_width) / 2, (height - shown_height) / 2);
+        let Place {
+            left,
+            top,
+            width: shown_width,
+            height: shown_height,
+        } = Place::new(width, height);
         let columns: Vec<usize> = (0..shown_width).map(|x| x * WIDTH / shown_width).collect();
 
         let (above, rest) = buffer.split_at_mut(top * width);

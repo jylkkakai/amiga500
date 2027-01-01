@@ -9,15 +9,18 @@ use std::time::{Duration, Instant};
 use amiga_core::Joystick;
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
-use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
+use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{Key, KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+use crate::canvas::Canvas;
 use crate::emulator::{Command, Emulator};
 use crate::keys::amiga_key;
-use crate::picture::{Picture, HEIGHT, WIDTH};
+use crate::menu::{Action, Menu, MenuKey};
+use crate::picture::{Picture, Place, HEIGHT, WIDTH};
+use crate::settings::Settings;
 
 /// How often to look for a new picture.
 const POLL: Duration = Duration::from_millis(4);
@@ -45,13 +48,26 @@ struct App {
     picture: Picture,
     keys_down: Vec<KeyCode>,
     joystick: Joystick,
-    /// While F12 is down, other keys are commands. On its own it releases the
-    /// mouse, when it goes up.
+    /// While F12 is down, other keys are commands. On its own it opens the menu,
+    /// when it goes up.
     f12: F12,
     /// The mouse belongs to the Amiga.
     captured: bool,
     buttons: [bool; 2],
-    mouse_speed: f64,
+    menu: Menu,
+    menu_open: bool,
+    /// The menu closes when the emulator has answered this many commands, if the
+    /// last one has worked.
+    closes_after: Option<u64>,
+    /// The mouse goes back to the Amiga when the menu closes.
+    capture_again: bool,
+    /// A key that did something in the menu. The Amiga does not get it, even if it
+    /// is still down when the menu is closed.
+    menu_key: Option<KeyCode>,
+    pointer: PhysicalPosition<f64>,
+    canvas: Canvas,
+    settings: Settings,
+    settings_file: Option<PathBuf>,
     /// Mouse movement too small to pass on yet.
     movement: [f64; 2],
     /// Files dropped just now, and the time of the last.
@@ -61,7 +77,12 @@ struct App {
     error: Option<Box<dyn Error>>,
 }
 
-pub fn run(emulator: Emulator, mouse_speed: f64) -> Result<(), Box<dyn Error>> {
+pub fn run(
+    emulator: Emulator,
+    menu: Menu,
+    settings: Settings,
+    settings_file: Option<PathBuf>,
+) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     let mut app = App {
         emulator,
@@ -73,7 +94,15 @@ pub fn run(emulator: Emulator, mouse_speed: f64) -> Result<(), Box<dyn Error>> {
         f12: F12::Up,
         captured: false,
         buttons: [false; 2],
-        mouse_speed,
+        menu,
+        menu_open: false,
+        closes_after: None,
+        capture_again: false,
+        menu_key: None,
+        pointer: PhysicalPosition::default(),
+        canvas: Canvas::new(),
+        settings,
+        settings_file,
         movement: [0.0; 2],
         dropped: Vec::new(),
         last_drop: Instant::now(),
@@ -114,33 +143,57 @@ impl App {
         };
         surface.resize(width, height)?;
         // Drawing takes a while, and the emulator must not wait for it.
-        self.picture.copy(&self.emulator.screen.lock().unwrap().picture);
+        let notice = {
+            let shared = self.emulator.screen.lock().unwrap();
+            self.picture.copy(&shared.picture);
+            shared.notice.then(|| shared.status.clone())
+        };
+        let (width, height) = (size.width as usize, size.height as usize);
         let mut buffer = surface.buffer_mut()?;
-        self.picture
-            .draw(&mut buffer, size.width as usize, size.height as usize);
+        if self.menu_open {
+            self.canvas.dim(&self.picture);
+            self.menu.draw(&mut self.canvas, notice.as_deref());
+            self.canvas.draw(&mut buffer, width, height);
+        } else {
+            self.picture.draw(&mut buffer, width, height);
+        }
         buffer.present()?;
         Ok(())
     }
 
     /// Asks for drawing if there is a new picture.
     fn update(&mut self) {
-        let Some((window, _)) = &self.screen else { return };
-        let (frame, status) = {
+        let (frame, status, done) = {
             let shared = self.emulator.screen.lock().unwrap();
-            (shared.frames, shared.status.clone())
+            if self.menu.set_info(&shared.info) {
+                self.shown_frame = u64::MAX;
+            }
+            let answered = self.closes_after.is_some_and(|answers| shared.answers >= answers);
+            (shared.frames, shared.status.clone(), answered.then_some(!shared.failed))
         };
+        if let Some(worked) = done {
+            self.closes_after = None;
+            if worked && self.menu_open {
+                self.close_menu();
+            }
+        }
+        let Some((window, _)) = &self.screen else { return };
         if frame != self.shown_frame {
             self.shown_frame = frame;
             window.request_redraw();
         }
-        let hint = if self.captured {
-            "F12 releases the mouse"
+        let hint = if self.menu_open {
+            "paused"
+        } else if self.captured {
+            "F12: menu, and get the mouse back"
         } else {
-            "click to use the mouse"
+            "F12: menu, click: use the mouse"
         };
         let title = format!("Amiga 500 - {status} - {hint}");
         if title != self.title {
             window.set_title(&title);
+            // The menu shows messages too.
+            window.request_redraw();
             self.title = title;
         }
     }
@@ -162,6 +215,107 @@ impl App {
         self.captured = capture;
         self.buttons = [false; 2];
         self.emulator.send(Command::MouseButtons(self.buttons));
+    }
+
+    fn open_menu(&mut self) {
+        self.capture_again = self.captured;
+        self.release_all();
+        self.menu.open();
+        self.menu_open = true;
+        self.closes_after = None;
+        self.emulator.send(Command::Pause(true));
+        self.redraw();
+    }
+
+    fn close_menu(&mut self) {
+        self.menu_open = false;
+        self.emulator.send(Command::Pause(false));
+        if self.capture_again {
+            self.capture_mouse(true);
+        }
+        self.redraw();
+    }
+
+    fn redraw(&self) {
+        if let Some((window, _)) = &self.screen {
+            window.request_redraw();
+        }
+    }
+
+    /// Does what the user chose in the menu, which has changed in any case.
+    fn act(&mut self, event_loop: &ActiveEventLoop, action: Option<Action>) {
+        self.redraw();
+        let Some(action) = action else { return };
+        let command = match action {
+            Action::Close => return self.close_menu(),
+            Action::Quit => return event_loop.exit(),
+            Action::Change(settings) => {
+                self.settings = settings;
+                if let Some(Err(message)) = self.settings_file.as_deref().map(|file| settings.save(file)) {
+                    eprintln!("error: {message}");
+                }
+                Command::Volume(settings.loudness())
+            }
+            Action::Restart => {
+                self.emulator.send(Command::Restart);
+                return self.close_menu();
+            }
+            Action::LoadState => {
+                let answers = self.emulator.screen.lock().unwrap().answers;
+                self.closes_after = Some(answers + 1);
+                Command::LoadState
+            }
+            Action::Insert(drive, path) => Command::Insert(Some(drive), vec![path]),
+            Action::NextDisk(drive) => Command::NextDisk(Some(drive)),
+            Action::SaveDisk(drive) => Command::SaveDisk(Some(drive)),
+            Action::Eject(drive) => Command::Eject(Some(drive)),
+            Action::ConnectSecondDrive => Command::ConnectSecondDrive,
+            Action::SaveState => Command::SaveState,
+        };
+        self.emulator.send(command);
+    }
+
+    fn menu_key(&mut self, event_loop: &ActiveEventLoop, event: &KeyEvent, code: KeyCode) {
+        let key = match code {
+            KeyCode::ArrowUp => MenuKey::Up,
+            KeyCode::ArrowDown => MenuKey::Down,
+            KeyCode::ArrowLeft => MenuKey::Left,
+            KeyCode::ArrowRight => MenuKey::Right,
+            KeyCode::PageUp => MenuKey::PageUp,
+            KeyCode::PageDown => MenuKey::PageDown,
+            KeyCode::Home => MenuKey::Home,
+            KeyCode::End => MenuKey::End,
+            KeyCode::Backspace => MenuKey::Parent,
+            // Holding these down must not do more than one thing.
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape | KeyCode::F12 if self.menu_key == Some(code) => {
+                return
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter => MenuKey::Enter,
+            KeyCode::Escape => MenuKey::Back,
+            KeyCode::F12 => {
+                self.menu_key = Some(code);
+                return self.close_menu();
+            }
+            _ => match &event.logical_key {
+                Key::Character(text) => match text.chars().next() {
+                    Some(letter) => MenuKey::Letter(letter),
+                    None => return,
+                },
+                _ => return,
+            },
+        };
+        self.menu_key = Some(code);
+        let action = self.menu.key(key);
+        self.act(event_loop, action);
+    }
+
+    /// The place on the canvas under the mouse.
+    fn pointed(&self) -> Option<[usize; 2]> {
+        let size = self.screen.as_ref()?.0.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return None;
+        }
+        Place::new(size.width as usize, size.height as usize).find(self.pointer.x, self.pointer.y)
     }
 
     fn mouse_button(&mut self, button: MouseButton, down: bool) {
@@ -206,7 +360,8 @@ impl App {
         }
         if code == KeyCode::F12 {
             if !down && self.f12 == F12::Down {
-                self.capture_mouse(false);
+                self.f12 = F12::Up;
+                return self.open_menu();
             }
             self.f12 = if down { F12::Down } else { F12::Up };
             return;
@@ -216,7 +371,7 @@ impl App {
             match code {
                 KeyCode::KeyS => self.emulator.send(Command::SaveState),
                 KeyCode::KeyL => self.emulator.send(Command::LoadState),
-                KeyCode::KeyD => self.emulator.send(Command::SaveDisk),
+                KeyCode::KeyD => self.emulator.send(Command::SaveDisk(None)),
                 KeyCode::Digit1 => self.emulator.send(Command::SelectDrive(0)),
                 KeyCode::Digit2 => self.emulator.send(Command::SelectDrive(1)),
                 _ => {}
@@ -225,8 +380,8 @@ impl App {
         }
         self.joystick_key(code, down);
         match code {
-            KeyCode::End if down => self.emulator.send(Command::NextDisk),
-            KeyCode::F11 if down => self.emulator.send(Command::Eject),
+            KeyCode::End if down => self.emulator.send(Command::NextDisk(None)),
+            KeyCode::F11 if down => self.emulator.send(Command::Eject(None)),
             _ => {
                 let Some(key) = amiga_key(code) else { return };
                 // Two keys can stand for the same Amiga key.
@@ -237,7 +392,7 @@ impl App {
     }
 
     /// Without the keyboard the window does not see keys being released.
-    fn lose_focus(&mut self) {
+    fn release_all(&mut self) {
         let keys = std::mem::take(&mut self.keys_down);
         for key in keys.into_iter().filter_map(amiga_key) {
             self.emulator.send(Command::Key(key, false));
@@ -268,15 +423,51 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } => match event.physical_key {
-                PhysicalKey::Code(code) if !only_from_device(code) => {
+                PhysicalKey::Code(code) if event.state == ElementState::Released && self.menu_key == Some(code) => {
+                    self.menu_key = None;
+                }
+                PhysicalKey::Code(code) if self.menu_open => {
+                    if event.state == ElementState::Pressed {
+                        self.menu_key(event_loop, &event, code);
+                    }
+                }
+                PhysicalKey::Code(code) if !only_from_device(code) && self.menu_key != Some(code) => {
                     self.key(code, event.state == ElementState::Pressed);
                 }
                 _ => {}
             },
+            WindowEvent::CursorMoved { position, .. } if position != self.pointer => {
+                self.pointer = position;
+                if let Some(place) = self.pointed().filter(|_| self.menu_open) {
+                    self.menu.point(place);
+                    self.redraw();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.menu_open => {
+                let up = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y as f64,
+                    MouseScrollDelta::PixelDelta(distance) => distance.y,
+                };
+                if up != 0.0 {
+                    self.menu.key(if up > 0.0 { MenuKey::Up } else { MenuKey::Down });
+                    self.redraw();
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } if self.menu_open => {
+                if state == ElementState::Pressed && button == MouseButton::Left {
+                    if let Some(place) = self.pointed() {
+                        let action = self.menu.click(place);
+                        self.act(event_loop, action);
+                    }
+                }
+            }
             WindowEvent::MouseInput { state, button, .. } => {
                 self.mouse_button(button, state == ElementState::Pressed);
             }
-            WindowEvent::Focused(false) => self.lose_focus(),
+            WindowEvent::Focused(false) => {
+                self.release_all();
+                self.menu_key = None;
+            }
             WindowEvent::DroppedFile(path) => {
                 self.dropped.push(path);
                 self.last_drop = Instant::now();
@@ -295,7 +486,7 @@ impl ApplicationHandler for App {
             DeviceEvent::MouseMotion { delta } => delta,
             DeviceEvent::Key(event) => {
                 match event.physical_key {
-                    PhysicalKey::Code(code) if only_from_device(code) => {
+                    PhysicalKey::Code(code) if only_from_device(code) && !self.menu_open => {
                         self.key(code, event.state == ElementState::Pressed);
                     }
                     _ => {}
@@ -308,7 +499,7 @@ impl ApplicationHandler for App {
             return;
         }
         let [x, y] = [(0, x), (1, y)].map(|(axis, delta)| {
-            let total = self.movement[axis] + delta * self.mouse_speed;
+            let total = self.movement[axis] + delta * self.settings.mouse_speed;
             self.movement[axis] = total.fract();
             total.trunc() as i32
         });
@@ -320,7 +511,8 @@ impl ApplicationHandler for App {
             event_loop.exit();
         }
         if !self.dropped.is_empty() && self.last_drop.elapsed() >= DROP_TIME {
-            self.emulator.send(Command::Insert(std::mem::take(&mut self.dropped)));
+            self.emulator
+                .send(Command::Insert(None, std::mem::take(&mut self.dropped)));
         }
         self.update();
         event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + POLL));

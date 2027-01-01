@@ -124,6 +124,7 @@ Clock, runs Shell commands, and reads a saved file back after a restart. Sprite 
 - [x] Sprite collisions, and priorities with dual playfield
 - [x] Disk swapping while running
 - [x] Second disk drive
+- [x] Menu on the screen for disks, states and settings
 
 **Done when:** a chosen list of about five games is playable from start to
 finish of the first level, with correct sound.

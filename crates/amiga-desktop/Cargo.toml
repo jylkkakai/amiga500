@@ -10,6 +10,7 @@ repository.workspace = true
 amiga-core = { version = "0.2.1", path = "../amiga-core" }
 # Later versions need dlltool.exe on the windows-gnu toolchain.
 cpal = "0.16.0"
+font8x8 = "0.3.1"
 png = "0.18.1"
 softbuffer = "=0.4.6"
 winit = "0.30.13"
