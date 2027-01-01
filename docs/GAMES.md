@@ -58,8 +58,8 @@ The game needs a disk in its own format:
 ## Second drive
 
 Pinball Dreams, Pinball Fantasies, Mega lo Mania and Civilization find their next
-disk in DF1 without a disk change. For Civilization that is disk D. Eon only looks
-in DF0. The others have not been tried.
+disk in DF1 without a disk change. For Civilization that is disk D. 9 Fingers and
+Desert Dream do the same. Eon and Hardwired only look in DF0. The others have not been tried.
 
 ## Alien Breed II: grey lines
 
@@ -78,6 +78,16 @@ starts at $38 and has no such lines.
 | Ray of Hope 2 (Majic 12) | Runs to the end; the same scenes as in a video of the demo |
 | Enigma (Phenomena), Arte (Sanity), State of the Art (Spaceballs), Global Trash (The Silents) | The first two minutes look right; from DMS files |
 | Eon, party version (The Black Lotus) | Runs to the end with the disk change; no reference compared |
+| 9 Fingers (Spaceballs) | Runs to the end with disk B in DF1; no reference compared |
+| Desert Dream (Kefrens) | Runs to the end with disk B in DF1; the same scenes as in a video of the demo |
+| Hardwired (Crionics and The Silents) | Runs to the end with the disk change; the same scenes as in a video of the demo |
 
 Eon asks for disk 2 with a small disk picture in the corner. Without a quick
 change its pictures break up, which its readme warns about.
+
+Hardwired asks for disk 2 after a minute and a half. It goes on when the right
+mouse button is pressed after the disk change.
+
+The wooden picture in Desert Dream had black patches until a write to BPLCON1
+was given its delay of three pixels. The coloured patterns behind the white star
+a little later are part of the demo; the video has them too.

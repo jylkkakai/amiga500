@@ -22,6 +22,10 @@ pub const FRAME_START: usize = LINE_START as usize * 4;
 /// the resolution change.
 const PLANES_DELAY: u8 = 4;
 const HIRES_DELAY: u8 = 5;
+/// The same for BPLCON1 and the scroll position. Desert Dream changes it all
+/// along a line, at places where only this delay loses no word. Data written to
+/// BPL1DAT takes as long.
+const SCROLL_DELAY: u8 = 3;
 
 const HAM: u16 = 0x0800;
 const DUAL_PLAYFIELD: u16 = 0x0400;
@@ -73,7 +77,10 @@ saved!(struct Sprite { x, data, attached, armed, shifters });
 pub(crate) struct Denise {
     pub palette: [u16; 32],
     pub bplcon0: u16,
-    pub bplcon1: u16,
+    bplcon1: u16,
+    /// The value before the last write to BPLCON1, with the low resolution
+    /// pixels for which it still counts. A saved state does not have this.
+    old_bplcon1: Option<(u16, u8)>,
     pub bplcon2: u16,
     pub diwstrt: u16,
     pub diwstop: u16,
@@ -122,7 +129,7 @@ saved!(struct Denise {
     palette, bplcon0, bplcon1, bplcon2, diwstrt, diwstop, bpl_data, staged, latched, ready, pixels,
     in_window, held, clxcon, collisions, sprites, late_write, next_planes, next_hires, planes,
     hires, sprites_shown, show_sprites, events, writes_waiting, sprites_moving, canvas,
-});
+} without { old_bplcon1 });
 
 impl Denise {
     pub fn new() -> Denise {
@@ -130,6 +137,7 @@ impl Denise {
             palette: [0; 32],
             bplcon0: 0,
             bplcon1: 0,
+            old_bplcon1: None,
             bplcon2: 0,
             diwstrt: 0,
             diwstop: 0,
@@ -181,6 +189,18 @@ impl Denise {
         self.writes_waiting = true;
     }
 
+    pub fn write_bplcon1(&mut self, value: u16) {
+        self.old_bplcon1 = Some((self.bplcon1, SCROLL_DELAY));
+        self.bplcon1 = value;
+        self.writes_waiting = true;
+    }
+
+    /// Scroll distance of a playfield, in low resolution pixels.
+    fn scroll(&self, playfield: usize) -> u16 {
+        let value = self.old_bplcon1.map_or(self.bplcon1, |(value, _)| value);
+        value >> (4 * playfield) & 15
+    }
+
     /// Writes DIWSTRT, DIWSTOP or a register of a sprite.
     pub fn write_late(&mut self, register: u16, value: u16) {
         self.late_write = Some((register, value));
@@ -216,8 +236,14 @@ impl Denise {
                 self.next_hires = None;
             }
         }
+        if let Some((_, pixels)) = &mut self.old_bplcon1 {
+            *pixels -= 1;
+            if *pixels == 0 {
+                self.old_bplcon1 = None;
+            }
+        }
         let Some((register, value)) = self.late_write else {
-            self.writes_waiting = self.next_planes.is_some() || self.next_hires.is_some();
+            self.writes_waiting = self.next_planes.is_some() || self.next_hires.is_some() || self.old_bplcon1.is_some();
             return;
         };
         let sprite_data = register >= 0x140 && register & 4 != 0;
@@ -521,7 +547,7 @@ impl Denise {
         let mask = if hires { 7 } else { 15 };
         for playfield in 0..2 {
             if self.ready[playfield] {
-                let scroll = self.bplcon1 >> (4 * playfield) & 15;
+                let scroll = self.scroll(playfield);
                 next = next.min(x + ((scroll + 1).wrapping_sub(x) & mask));
             }
         }
@@ -581,7 +607,7 @@ impl Denise {
         let mask = if hires { 7 } else { 15 };
         let planes = (self.planes >> 12 & 7).min(6) as usize;
         for playfield in 0..2 {
-            let scroll = self.bplcon1 >> (4 * playfield) & 15;
+            let scroll = self.scroll(playfield);
             if self.ready[playfield] && x & mask == (scroll + 1) & mask {
                 self.ready[playfield] = false;
                 let others = [EVEN_PLANES, ODD_PLANES][playfield];
@@ -632,6 +658,34 @@ mod tests {
         let pixels = line(0x1000, 0, &[(0x3f, 0x8001), (0x47, 0x8000)]);
         let x = 0x81 * 2;
         assert_eq!(lit(&pixels), [x, x + 1, x + 30, x + 31, x + 32, x + 33]);
+    }
+
+    /// A word appears where the scroll position is reached. If that moves back
+    /// past the current pixel, the word is lost.
+    #[test]
+    fn scroll_changes_after_three_pixels() {
+        let shown = |h: u16| {
+            let mut denise = Denise::new();
+            denise.palette[1] = 0xfff;
+            (denise.bplcon0, denise.planes) = (0x1000, 0x1000);
+            denise.write_bplcon1(0x55);
+            (denise.diwstrt, denise.diwstop) = (0x2c81, 0x2cc1);
+            for clock in 0..0x60 {
+                if clock == 0x47 || clock == 0x4f {
+                    denise.write_plane(0, 0xffff * u16::from(clock == 0x47), clock);
+                }
+                if clock == h {
+                    denise.write_bplcon1(0x44);
+                }
+                denise.draw(1, clock..clock + 1);
+            }
+            let line = &denise.canvas[FRAME_WIDTH - FRAME_START..][..0x60 * 4];
+            line.iter().position(|&color| color != 0)
+        };
+        // Position 5 is at pixel $96, and position 4 at the one before.
+        assert_eq!(shown(0x49), Some(0x95 * 2), "from pixel $95 on");
+        assert_eq!(shown(0x4a), Some(0x96 * 2), "from pixel $97 on");
+        assert_eq!(shown(0x4b), Some(0x96 * 2));
     }
 
     #[test]

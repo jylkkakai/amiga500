@@ -138,7 +138,7 @@ impl Hardware {
                 self.agnus.write_late(Late::Bplcon0, value);
                 self.denise.write_bplcon0(value);
             }
-            0x102 => self.denise.bplcon1 = value,
+            0x102 => self.denise.write_bplcon1(value),
             0x104 => self.denise.bplcon2 = value,
             0x108 => self.agnus.write_late(Late::OddModulo, value & !1),
             0x10a => self.agnus.write_late(Late::EvenModulo, value & !1),
