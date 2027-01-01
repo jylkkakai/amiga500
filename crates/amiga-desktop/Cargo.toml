@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-amiga-core = { version = "0.2.0", path = "../amiga-core" }
+amiga-core = { version = "0.2.1", path = "../amiga-core" }
 # Later versions need dlltool.exe on the windows-gnu toolchain.
 cpal = "0.16.0"
 png = "0.18.1"
